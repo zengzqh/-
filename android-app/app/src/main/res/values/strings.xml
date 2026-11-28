@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">灵动岛</string>
+    <string name="a11y_desc">在屏幕顶部显示灵动岛悬浮窗,并为快捷菜单提供返回、主页、最近任务、通知栏、锁屏、截屏等全局操作。不会读取屏幕内容,不联网。</string>
+</resources>

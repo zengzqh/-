@@ -1,0 +1,38 @@
+package com.local.island;
+
+import android.accessibilityservice.AccessibilityService;
+import android.content.Intent;
+import android.content.res.Configuration;
+import android.view.accessibility.AccessibilityEvent;
+
+/** 承载灵动岛悬浮窗(TYPE_ACCESSIBILITY_OVERLAY)并执行快捷菜单的全局操作。不读取屏幕内容。 */
+public class IslandAccessibilityService extends AccessibilityService {
+    static boolean running;
+
+    @Override protected void onServiceConnected() {
+        super.onServiceConnected();
+        running = true;
+        IslandController.get().attach(this);
+    }
+
+    @Override public void onAccessibilityEvent(AccessibilityEvent event) { /* 不处理任何事件,省电 */ }
+
+    @Override public void onInterrupt() { }
+
+    @Override public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        IslandController.get().onConfig(newConfig);
+    }
+
+    @Override public boolean onUnbind(Intent intent) {
+        running = false;
+        IslandController.get().detach();
+        return super.onUnbind(intent);
+    }
+
+    @Override public void onDestroy() {
+        running = false;
+        IslandController.get().detach();
+        super.onDestroy();
+    }
+}

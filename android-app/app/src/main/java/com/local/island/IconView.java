@@ -6,17 +6,30 @@ import android.graphics.CornerPathEffect;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
+import android.os.SystemClock;
 import android.view.View;
 
-/** 自绘矢量小图标:不依赖图片资源,体积极小 */
+/**
+ * 自绘矢量小图标:不依赖图片资源,体积极小。
+ * 媒体/电池类为实心;快捷菜单类为 iOS(SF Symbols)风格的简约线性图标,统一 24 格网绘制。
+ */
 final class IconView extends View {
-    static final int PREV = 0, NEXT = 1, PLAY = 2, PAUSE = 3, EQ = 4, EQ_OFF = 5, BATTERY = 6;
+    static final int PREV = 0, NEXT = 1, PLAY = 2, PAUSE = 3, EQ = 4, EQ_OFF = 5, BATTERY = 6,
+    // ── 简约线性图标 ──
+    BACK = 10, HOME = 11, RECENTS = 12, NOTIF = 13, QS = 14, LOCK = 15, SHOT = 16, FLASH = 17,
+            BELL = 18, BELL_OFF = 19, VIBRATE = 20, VOL_UP = 21, VOL_DOWN = 22, GEAR = 23,
+            MOON = 24, HEADPHONES = 25, CAMERA = 26, RING = 27, FLASH_ON = 28;
 
     int type, color, level = 100;
     boolean charging;
+    /** EQ:播放中让波形轻微跳动(约 15fps,仅可见时绘制) */
+    boolean animated;
+    /** RING:进度 0..100 */
+    int progress;
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
     private final RectF r = new RectF();
+    private final float phase = (float) (Math.random() * 10);
 
     IconView(Context c, int type, int color) {
         super(c);
@@ -25,6 +38,8 @@ final class IconView extends View {
     }
 
     void setType(int t) { if (t != type) { type = t; invalidate(); } }
+
+    void setProgress(int v) { if (v != progress) { progress = v; invalidate(); } }
 
     @Override protected void dispatchSetPressed(boolean pressed) { setAlpha(pressed ? 0.5f : 1f); }
 
@@ -42,6 +57,7 @@ final class IconView extends View {
         p.setStyle(Paint.Style.FILL);
         p.setPathEffect(null);
         path.reset();
+        if (type >= BACK) { line(c, w, h); return; }
         switch (type) {
             case PLAY:
                 tri(cx - 0.7f * u, cy - u, cx + u, cy, cx - 0.7f * u, cy + u);
@@ -69,6 +85,14 @@ final class IconView extends View {
             case EQ:
             case EQ_OFF: {
                 float[] hs = type == EQ ? new float[]{0.45f, 1f, 0.7f, 0.9f, 0.55f} : new float[]{0.2f, 0.2f, 0.2f, 0.2f, 0.2f};
+                boolean anim = animated && type == EQ;
+                if (anim) {
+                    float t = (SystemClock.uptimeMillis() % 100000L) / 1000f + phase;
+                    float[] sp = {5.1f, 7.3f, 6.2f, 8.1f, 5.7f};
+                    for (int i = 0; i < hs.length; i++) {
+                        hs[i] = 0.28f + 0.72f * Math.abs((float) Math.sin(t * sp[i] * 0.55f + i * 1.3f));
+                    }
+                }
                 float bw = Math.max(Ui.dp(2), w / 11f), gap = bw * 0.9f;
                 float total = hs.length * bw + (hs.length - 1) * gap;
                 float x = cx - total / 2f;
@@ -79,6 +103,7 @@ final class IconView extends View {
                     c.drawRoundRect(r, bw / 2f, bw / 2f, p);
                     x += bw + gap;
                 }
+                if (anim) postInvalidateDelayed(66);
                 break;
             }
             case BATTERY: {
@@ -101,5 +126,168 @@ final class IconView extends View {
                 break;
             }
         }
+    }
+
+    // ═════════════ 简约线性图标(24×24 格网) ═════════════
+    private float ox, oy, s;
+
+    private float X(float v) { return ox + v * s; }
+    private float Y(float v) { return oy + v * s; }
+
+    private void mv(float x, float y) { path.moveTo(X(x), Y(y)); }
+    private void ln(float x, float y) { path.lineTo(X(x), Y(y)); }
+    private void rr(float l, float t, float rt, float b, float rad) {
+        r.set(X(l), Y(t), X(rt), Y(b));
+        path.addRoundRect(r, rad * s, rad * s, Path.Direction.CW);
+    }
+    private void circle(float x, float y, float rad) { path.addCircle(X(x), Y(y), rad * s, Path.Direction.CW); }
+    private void arc(float l, float t, float rt, float b, float start, float sweep) {
+        r.set(X(l), Y(t), X(rt), Y(b));
+        path.arcTo(r, start, sweep, false);
+    }
+
+    private void line(Canvas c, float w, float h) {
+        float box = Math.min(w, h);
+        s = box / 24f;
+        ox = (w - box) / 2f;
+        oy = (h - box) / 2f;
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(1.75f * s);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStrokeJoin(Paint.Join.ROUND);
+        switch (type) {
+            case BACK:
+                mv(14.5f, 5); ln(7.5f, 12); ln(14.5f, 19);
+                break;
+            case HOME:
+                mv(3.5f, 11.5f); ln(12, 4); ln(20.5f, 11.5f);
+                mv(6, 9.5f); ln(6, 20); ln(18, 20); ln(18, 9.5f);
+                mv(10, 20); ln(10, 15); ln(14, 15); ln(14, 20);
+                break;
+            case RECENTS:
+                rr(4, 8, 16, 20, 2.5f);
+                mv(8, 4); ln(17.5f, 4);
+                arc(16, 4, 20, 8, -90, 90);
+                ln(20, 16);
+                break;
+            case NOTIF:
+                mv(5, 4.5f); ln(19, 4.5f);
+                mv(12, 9); ln(12, 19.5f);
+                mv(7.5f, 15); ln(12, 19.5f); ln(16.5f, 15);
+                break;
+            case QS:
+                mv(4, 8); ln(6.6f, 8); mv(11.4f, 8); ln(20, 8);
+                circle(9, 8, 2.4f);
+                mv(4, 16); ln(12.6f, 16); mv(17.4f, 16); ln(20, 16);
+                circle(15, 16, 2.4f);
+                break;
+            case LOCK:
+                rr(5, 11, 19, 20.5f, 2.5f);
+                mv(8, 11); ln(8, 8);
+                arc(8, 4, 16, 12, 180, 180);
+                ln(16, 11);
+                break;
+            case SHOT:
+                mv(4, 9); ln(4, 6.5f); arc(4, 4, 9, 9, 180, 90); ln(9, 4);
+                mv(15, 4); ln(17.5f, 4); arc(15, 4, 20, 9, -90, 90); ln(20, 9);
+                mv(20, 15); ln(20, 17.5f); arc(15, 15, 20, 20, 0, 90); ln(15, 20);
+                mv(9, 20); ln(6.5f, 20); arc(4, 15, 9, 20, 90, 90); ln(4, 15);
+                circle(12, 12, 2.6f);
+                break;
+            case FLASH:
+            case FLASH_ON:
+                mv(7.5f, 3.5f); ln(16.5f, 3.5f); ln(16.5f, 6.5f); ln(14.5f, 10); ln(14.5f, 20.5f);
+                ln(9.5f, 20.5f); ln(9.5f, 10); ln(7.5f, 6.5f); path.close();
+                mv(7.5f, 6.5f); ln(16.5f, 6.5f);
+                if (type == FLASH_ON) {
+                    c.drawPath(path, p);
+                    path.reset();
+                    p.setStyle(Paint.Style.FILL);
+                    circle(12, 14, 1.3f);
+                } else {
+                    mv(12, 13); ln(12, 15);
+                }
+                break;
+            case BELL:
+            case BELL_OFF:
+                mv(6, 16.5f); ln(6, 11);
+                arc(6, 5, 18, 17, 180, 180);
+                ln(18, 16.5f); ln(19.5f, 18); ln(4.5f, 18); ln(6, 16.5f);
+                mv(10, 20.5f); path.quadTo(X(12), Y(22.2f), X(14), Y(20.5f));
+                mv(12, 3.2f); ln(12, 5);
+                if (type == BELL_OFF) { mv(4, 3.5f); ln(20, 20.5f); }
+                break;
+            case VIBRATE:
+                rr(8, 4, 16, 20, 2.2f);
+                mv(4.5f, 9); ln(4.5f, 15);
+                mv(19.5f, 9); ln(19.5f, 15);
+                break;
+            case VOL_UP:
+            case VOL_DOWN:
+                mv(4, 9.5f); ln(7.5f, 9.5f); ln(11.5f, 5.5f); ln(11.5f, 18.5f); ln(7.5f, 14.5f); ln(4, 14.5f); path.close();
+                path.moveTo(X(11.5f) + 3.5f * s * 0.7071f, Y(12) - 3.5f * s * 0.7071f);
+                arc(8, 8.5f, 15, 15.5f, -45, 90);
+                if (type == VOL_UP) {
+                    path.moveTo(X(11.5f) + 7f * s * 0.7071f, Y(12) - 7f * s * 0.7071f);
+                    arc(4.5f, 5, 18.5f, 19, -45, 90);
+                }
+                break;
+            case GEAR: {
+                int teeth = 8;
+                for (int i = 0; i < teeth * 2; i++) {
+                    double a0 = Math.PI * 2 * i / (teeth * 2) - Math.PI / 2;
+                    float rad = (i % 2 == 0) ? 9f : 7f;
+                    double a1 = a0 + Math.PI * 2 / (teeth * 2);
+                    float x0 = 12 + (float) Math.cos(a0) * rad, y0 = 12 + (float) Math.sin(a0) * rad;
+                    float x1 = 12 + (float) Math.cos(a1) * rad, y1 = 12 + (float) Math.sin(a1) * rad;
+                    if (i == 0) mv(x0, y0); else ln(x0, y0);
+                    ln(x1, y1);
+                }
+                path.close();
+                p.setPathEffect(new CornerPathEffect(1.2f * s));
+                c.drawPath(path, p);
+                p.setPathEffect(null);
+                path.reset();
+                circle(12, 12, 3f);
+                break;
+            }
+            case MOON: {
+                Path a = new Path(), b = new Path();
+                a.addCircle(X(12), Y(12.5f), 8.2f * s, Path.Direction.CW);
+                b.addCircle(X(16.8f), Y(8.2f), 7.2f * s, Path.Direction.CW);
+                a.op(b, Path.Op.DIFFERENCE);
+                p.setStyle(Paint.Style.FILL);
+                c.drawPath(a, p);
+                return;
+            }
+            case HEADPHONES:
+                mv(4, 15);
+                ln(4, 12);
+                arc(4, 4, 20, 20, 180, 180);
+                ln(20, 15);
+                c.drawPath(path, p);
+                path.reset();
+                p.setStyle(Paint.Style.FILL);
+                rr(3.2f, 13, 8.2f, 20.8f, 2.2f);
+                rr(15.8f, 13, 20.8f, 20.8f, 2.2f);
+                break;
+            case CAMERA:
+                rr(3, 7, 21, 19.5f, 2.8f);
+                mv(8.5f, 7); ln(10, 4.6f); ln(14, 4.6f); ln(15.5f, 7);
+                circle(12, 13.2f, 3.6f);
+                break;
+            case RING: {
+                float st = Math.max(2f * s, Ui.dp(2.2f));
+                p.setStrokeWidth(st);
+                float rad = box / 2f - st;
+                p.setColor(Ui.alpha(color, 70));
+                c.drawCircle(w / 2f, h / 2f, rad, p);
+                p.setColor(color);
+                r.set(w / 2f - rad, h / 2f - rad, w / 2f + rad, h / 2f + rad);
+                c.drawArc(r, -90, 360f * Math.max(0, Math.min(100, progress)) / 100f, false, p);
+                return;
+            }
+        }
+        c.drawPath(path, p);
     }
 }

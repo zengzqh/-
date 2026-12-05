@@ -109,10 +109,13 @@ public class MainActivity extends Activity {
         LinearLayout pr = new LinearLayout(this);
         pr.setOrientation(LinearLayout.HORIZONTAL);
         pr.addView(smallBtn("通知", v -> preview(() -> IslandController.get().demoAlert())), w1());
-        pr.addView(smallBtn("媒体控制器", v -> preview(() -> IslandController.get().demoMedia())), w1());
+        pr.addView(smallBtn("媒体", v -> preview(() -> IslandController.get().demoMedia())), w1());
         pr.addView(smallBtn("快捷菜单", v -> preview(() -> IslandController.get().demoMenu())), w1());
+        pr.addView(smallBtn("双活动", v -> preview(() -> IslandController.get().demoSplit())), w1());
         c2.addView(pr);
-        note(c2, "操作:点胶囊展开 · 上滑/点空白处收起 · 长按胶囊打开本设置页。");
+        note(c2, "操作:点胶囊或下滑展开 · 上滑/点空白处收起 · 长按胶囊打开本设置页。\n"
+                + "通知:左右滑动即可消去;有多条消息时,在消息底部(分页圆点处)左右滑动切换消息——左滑看更早的,右滑看更新的。按住通知时不会自动收起。\n"
+                + "紧凑态(音乐/计时)左右滑可暂时隐藏该活动。两个活动同时进行时,第二个会分离成右侧小圆岛,点它即可展开。");
 
         // ── 位置与大小 ──
         LinearLayout c3 = card("位置与大小");
@@ -147,6 +150,13 @@ public class MainActivity extends Activity {
         toggle(c6, "媒体控制器", "音乐/视频播放时显示封面,点开可控制", Prefs.SHOW_MEDIA, -1);
         toggle(c6, "充电/低电量提示", "插入充电器、电量不足时提示", Prefs.SHOW_CHARGE, -1);
         toggle(c6, "隐私模式", "通知只显示应用名,不显示内容", Prefs.PRIVACY, -1);
+        toggle(c6, "静音 / 勿扰提示", "切换响铃、振动、静音或勿扰模式时显示", Prefs.SHOW_RINGER, -1);
+        toggle(c6, "耳机连接提示", "连接蓝牙耳机或有线耳机时显示", Prefs.SHOW_AUDIO, -1);
+        toggle(c6, "进度实时活动", "下载、上传等带进度条的通知显示为进度环", Prefs.SHOW_PROGRESS, -1);
+        toggle(c6, "双岛分离", "两个活动同时进行时,第二个显示为右侧小圆岛", Prefs.SPLIT, -1);
+        toggle(c6, "动态音频波形", "播放时波形跳动(仅在可见时绘制)", Prefs.WAVE, -1);
+        toggle(c6, "波形使用封面颜色", "按专辑封面主色为波形着色", Prefs.TINT, -1);
+        toggle(c6, "滑动消去时清除系统通知", "关闭时只从灵动岛消去,通知栏中保留", Prefs.SWIPE_CLEAR, -1);
         divider(c6);
         c6.addView(button("选择不显示通知的应用…", v -> pickBlockedApps(), false));
 
@@ -163,9 +173,15 @@ public class MainActivity extends Activity {
                     .setPositiveButton("恢复", (d, w) -> { Prefs.reset(); build(); refreshStatus(); IslandController.get().preview(IslandController.PREVIEW_PILL); })
                     .setNegativeButton("取消", null).show();
         }, false));
+        note(c8, "版本 " + versionName() + " · 交互与动画效仿 iOS 灵动岛。");
         note(c8, "说明:系统自带的通知悬浮条无法被第三方应用关闭,可在系统设置里将各应用的「悬浮通知」关闭,以获得完整的灵动岛体验。");
 
         refreshStatus();
+    }
+
+    private String versionName() {
+        try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; }
+        catch (Throwable t) { return ""; }
     }
 
     private void preview(Runnable r) {
@@ -430,7 +446,7 @@ public class MainActivity extends Activity {
         final boolean[] on = new boolean[items.length];
         CharSequence[] names = new CharSequence[items.length];
         for (int i = 0; i < items.length; i++) {
-            names[i] = items[i][1] + "  " + items[i][2];
+            names[i] = items[i][1];
             on[i] = cur.contains("," + items[i][0] + ",");
         }
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)

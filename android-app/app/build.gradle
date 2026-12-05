@@ -10,8 +10,21 @@ android {
         applicationId "com.local.island"
         minSdk 26
         targetSdk 34
-        versionCode 1
-        versionName "1.0"
+        versionCode 2
+        versionName "1.1"
+    }
+
+    // 固定的发布签名:保证以后的新版本可以直接覆盖安装(keystore 首次由 CI 生成并提交)
+    def releaseKs = rootProject.file("keystore/release.jks")
+    signingConfigs {
+        release {
+            if (releaseKs.exists()) {
+                storeFile releaseKs
+                storePassword "dynamicisland"
+                keyAlias "island"
+                keyPassword "dynamicisland"
+            }
+        }
     }
 
     buildTypes {
@@ -19,7 +32,7 @@ android {
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            signingConfig signingConfigs.debug
+            signingConfig releaseKs.exists() ? signingConfigs.release : signingConfigs.debug
         }
     }
 

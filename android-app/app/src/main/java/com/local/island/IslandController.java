@@ -17,6 +17,10 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.Icon;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
+import android.app.NotificationManager;
+import android.graphics.Color;
+import android.media.AudioDeviceCallback;
+import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaController;
@@ -41,6 +45,7 @@ import android.widget.Toast;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 
@@ -79,6 +84,22 @@ final class IslandController {
     private final ArrayDeque<Alert> queue = new ArrayDeque<>();
     private final LinkedHashMap<String, Alert> lives = new LinkedHashMap<>();
     private final HashMap<String, Integer> lastHash = new HashMap<>();
+    /** 最近消息栈(最新在前):展开通知时在底部左右滑动切换 */
+    private final ArrayList<Alert> recent = new ArrayList<>();
+    private static final int RECENT_MAX = 8;
+    // 紧凑态左右滑"暂时隐藏"的活动
+    private String hiddenMediaKey;
+    private final HashSet<String> hiddenLives = new HashSet<>();
+    // 分离小圆岛
+    private View bubble;
+    private boolean bubbleOn, bubbleMedia;
+    private Alert bubbleLive;
+    // 静音 / 勿扰 / 耳机
+    private int lastRinger = -1, lastDnd = -1;
+    private AudioManager audio;
+    private final HashSet<Integer> knownAudio = new HashSet<>();
+    private String lastAudioName;
+    private long lastAudioAt;
 
     // 媒体
     private MediaInfo media, demoMedia;
@@ -132,6 +153,8 @@ final class IslandController {
         f.addAction(Intent.ACTION_SCREEN_OFF);
         f.addAction(Intent.ACTION_POWER_CONNECTED);
         f.addAction(Intent.ACTION_BATTERY_LOW);
+        f.addAction(AudioManager.RINGER_MODE_CHANGED_ACTION);
+        f.addAction(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED);
         if (Build.VERSION.SDK_INT >= 33) app.registerReceiver(rcv, f, Context.RECEIVER_NOT_EXPORTED);
         else app.registerReceiver(rcv, f);
 
@@ -149,6 +172,18 @@ final class IslandController {
             if (camId != null) cam.registerTorchCallback(torchCb, h);
         } catch (Throwable ignored) { }
 
+        try {
+            audio = (AudioManager) s.getSystemService(Context.AUDIO_SERVICE);
+            lastRinger = audio.getRingerMode();
+            knownAudio.clear();
+            for (AudioDeviceInfo d : audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) knownAudio.add(d.getId());
+            audio.registerAudioDeviceCallback(audioCb, h);
+        } catch (Throwable ignored) { }
+        try {
+            NotificationManager nm = (NotificationManager) s.getSystemService(Context.NOTIFICATION_SERVICE);
+            lastDnd = nm.getCurrentInterruptionFilter() == NotificationManager.INTERRUPTION_FILTER_ALL ? 0 : 1;
+        } catch (Throwable ignored) { }
+
         PowerManager pm = (PowerManager) s.getSystemService(Context.POWER_SERVICE);
         screenOn = pm.isInteractive();
         landscape = s.getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
@@ -161,11 +196,15 @@ final class IslandController {
         if (svc != null) {
             try { app.unregisterReceiver(rcv); } catch (Throwable ignored) { }
             try { if (cam != null && camId != null) cam.unregisterTorchCallback(torchCb); } catch (Throwable ignored) { }
+            try { if (audio != null) audio.unregisterAudioDeviceCallback(audioCb); } catch (Throwable ignored) { }
             try { wm.removeView(root); } catch (Throwable ignored) { }
         }
         svc = null;
         root = null;
         island = null;
+        bubble = null;
+        bubbleOn = false;
+        lives.remove("demo-live");
         queue.clear();
         mode = IDLE;
         current = null;
@@ -204,6 +243,36 @@ final class IslandController {
                 render(false);
             } else if (Intent.ACTION_POWER_CONNECTED.equals(a)) {
                 h.postDelayed(chargeR, 700);
+            } else if (AudioManager.RINGER_MODE_CHANGED_ACTION.equals(a)) {
+                if (isInitialStickyBroadcast()) return;
+                int m = i.getIntExtra(AudioManager.EXTRA_RINGER_MODE, -1);
+                if (m < 0 || m == lastRinger) return;
+                lastRinger = m;
+                if (mode == MENU) render(false);
+                if (!Prefs.b(Prefs.SHOW_RINGER) || !screenOn) return;
+                Alert al = new Alert();
+                al.kind = Alert.RINGER;
+                al.key = "ringer";
+                al.level = m;
+                al.title = m == AudioManager.RINGER_MODE_VIBRATE ? "振动模式" : "静音模式";
+                al.text = m == AudioManager.RINGER_MODE_NORMAL ? "关闭" : "开启";
+                postAlert(al);
+            } else if (NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED.equals(a)) {
+                int on;
+                try {
+                    NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+                    on = nm.getCurrentInterruptionFilter() == NotificationManager.INTERRUPTION_FILTER_ALL ? 0 : 1;
+                } catch (Throwable t) { return; }
+                if (on == lastDnd) return;
+                lastDnd = on;
+                if (!Prefs.b(Prefs.SHOW_RINGER) || !screenOn) return;
+                Alert al = new Alert();
+                al.kind = Alert.DND;
+                al.key = "dnd";
+                al.level = on;
+                al.title = "勿扰模式";
+                al.text = on == 1 ? "开启" : "关闭";
+                postAlert(al);
             } else if (Intent.ACTION_BATTERY_LOW.equals(a)) {
                 if (Prefs.b(Prefs.SHOW_CHARGE) && screenOn) {
                     Alert al = new Alert();
@@ -231,6 +300,37 @@ final class IslandController {
         }
     };
 
+    /** 耳机 / 蓝牙音频设备连接(无需蓝牙权限,系统音频路由回调) */
+    private final AudioDeviceCallback audioCb = new AudioDeviceCallback() {
+        @Override public void onAudioDevicesAdded(AudioDeviceInfo[] added) {
+            for (AudioDeviceInfo d : added) {
+                if (!d.isSink() || !knownAudio.add(d.getId())) continue;
+                int t = d.getType();
+                boolean bt = t == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || t == 26 /* BLE_HEADSET */ || t == 27 /* BLE_SPEAKER */;
+                boolean wired = t == AudioDeviceInfo.TYPE_WIRED_HEADSET || t == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                        || t == AudioDeviceInfo.TYPE_USB_HEADSET;
+                if (!bt && !wired) continue;
+                CharSequence pn = d.getProductName();
+                String name = pn != null && pn.length() > 0 && !Build.MODEL.contentEquals(pn) ? pn.toString() : (bt ? "蓝牙耳机" : "耳机");
+                long now = SystemClock.uptimeMillis();
+                if (name.equals(lastAudioName) && now - lastAudioAt < 4000) continue;   // A2DP/SCO 重复上报
+                lastAudioName = name;
+                lastAudioAt = now;
+                if (!Prefs.b(Prefs.SHOW_AUDIO) || !screenOn) continue;
+                Alert al = new Alert();
+                al.kind = Alert.AUDIO;
+                al.key = "audio";
+                al.title = name;
+                al.text = "已连接";
+                postAlert(al);
+            }
+        }
+
+        @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] removed) {
+            for (AudioDeviceInfo d : removed) knownAudio.remove(d.getId());
+        }
+    };
+
     private int batteryLevel() {
         try {
             Intent b = app.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
@@ -247,6 +347,7 @@ final class IslandController {
     private boolean mediaVisible() {
         MediaInfo m = curMedia();
         if (m == null || !Prefs.b(Prefs.SHOW_MEDIA)) return false;
+        if (!m.demo && m.key != null && m.key.equals(hiddenMediaKey)) return false;
         if (m.playing()) return true;
         if (m.state == PlaybackState.STATE_PAUSED) {
             if (m.demo) return true;
@@ -258,9 +359,20 @@ final class IslandController {
     private Alert bestLive() {
         Alert best = null;
         for (Alert a : lives.values()) {
+            if (hiddenLives.contains(a.key)) continue;
             if (best == null || a.call || !best.call) best = a;
         }
         return best;
+    }
+
+    /** 第二个可见的实时活动(分离小圆岛用) */
+    private Alert secondLive(Alert primary) {
+        Alert r = null;
+        for (Alert a : lives.values()) {
+            if (a == primary || hiddenLives.contains(a.key)) continue;
+            r = a;
+        }
+        return r;
     }
 
     private int baseMode() {
@@ -277,6 +389,7 @@ final class IslandController {
     private void goBase() {
         h.removeCallbacks(collapseR);
         demoMedia = null;
+        for (int i = recent.size() - 1; i >= 0; i--) if (recent.get(i).demo) recent.remove(i);
         stickyLive = false;
         mode = baseMode();
         render(true);
@@ -319,7 +432,7 @@ final class IslandController {
         // 数据缺失时回退
         if ((mode == ALERT && current == null) || (mode == MEDIA_X && curMedia() == null)
                 || (mode == LIVE_X && liveShown == null) || (mode == LIVE_C && bestLive() == null)
-                || (mode == MEDIA_C && curMedia() == null)) {
+                || (mode == MEDIA_C && !mediaVisible())) {
             mode = baseMode();
         }
         View v;
@@ -337,24 +450,32 @@ final class IslandController {
                 break;
             }
             case ALERT:
-                v = new Panels.AlertPanel(c, current);
-                tw = current.kind == Alert.NOTIF ? expW : Math.min(expW, Ui.dp(270));
-                expanded = true;
+                if (current.kind == Alert.NOTIF) {
+                    int idx = recentIndex(current.key);
+                    v = new Panels.AlertPanel(c, current, Math.max(0, idx), idx >= 0 ? recent.size() : 0);
+                    tw = expW;
+                    th = 0;
+                    expanded = true;
+                } else {   // 横向小胶囊(iOS 充电/静音样式):高度不变,只横向拉长
+                    th = Math.max(idleH, Ui.dp(30));
+                    tw = Math.min(expW, Math.max(compactW + Ui.dp(70), Ui.dp(250)));
+                    v = new Panels.StatusPill(c, current, th);
+                }
                 break;
             case MEDIA_X:
                 v = new Panels.MediaPanel(c, curMedia());
-                tw = expW;
+                tw = expW; th = 0;
                 expanded = true;
                 break;
             case LIVE_X:
                 v = new Panels.AlertPanel(c, liveShown);
-                tw = expW;
+                tw = expW; th = 0;
                 expanded = true;
                 break;
             case MENU: {
                 AudioManager am = (AudioManager) c.getSystemService(Context.AUDIO_SERVICE);
                 v = new Panels.MenuPanel(c, menuIds(), torchOn, am.getRingerMode());
-                tw = expW;
+                tw = expW; th = 0;
                 expanded = true;
                 break;
             }
@@ -366,23 +487,84 @@ final class IslandController {
             v.measure(View.MeasureSpec.makeMeasureSpec(tw, View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
             th = Math.max(v.getMeasuredHeight(), idleH);
-        } else {
-            th = idleH;
         }
 
-        // 窗口:只在尺寸/位置/标志变化时更新
-        int x = Ui.dp(Prefs.i(Prefs.X)), y = Ui.dp(Prefs.i(Prefs.Y));
-        int fl = flagsFor(mode);
-        if (tw != lastW || th != lastH || x != lastX || y != lastY || fl != lastFlags) {
-            lp.width = tw; lp.height = th; lp.x = x; lp.y = y; lp.flags = fl;
-            lastW = tw; lastH = th; lastX = x; lastY = y; lastFlags = fl;
-            try { wm.updateViewLayout(root, lp); } catch (Throwable ignored) { }
+        // ── 分离小圆岛:两个活动同时存在时(iOS 同款),第二个活动显示为右侧小圆 ──
+        View bub = null;
+        bubbleLive = null;
+        bubbleMedia = false;
+        if (Prefs.b(Prefs.SPLIT) && (mode == MEDIA_C || mode == LIVE_C)) {
+            if (mode == MEDIA_C) bubbleLive = bestLive();
+            else if (mediaVisible()) bubbleMedia = true;
+            else bubbleLive = secondLive(bestLive());
+            if (bubbleMedia) bub = new Panels.Bubble(c, curMedia(), null, idleH);
+            else if (bubbleLive != null) bub = new Panels.Bubble(c, null, bubbleLive, idleH);
+            if (bub != null) {
+                bub.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View vv) { onBubbleTap(); }
+                });
+            }
         }
+        int gap = Ui.dp(7);
+        int extra = bub != null ? gap + idleH : 0;
+        final int winW = tw + extra, winH = th;
+        final int x = Ui.dp(Prefs.i(Prefs.X)), y = Ui.dp(Prefs.i(Prefs.Y));
+        final int winX = x + extra / 2;
+        final int fl = flagsFor(mode);
+
         island.setRadius(Ui.dp(Prefs.i(Prefs.RADIUS)));
         boolean show = mode != IDLE || idleVisible();
         island.setBackgroundColor(show ? Prefs.i(Prefs.BG) : 0);
-        island.transition(v, tw, th, allowAnim);
+
+        final View newBub = bub;
+        boolean shrink = allowAnim && !bubbleOn && island.curW() > 0
+                && (tw < island.curW() || th < island.curH()) && lastW > 0;
+        removeBubble();
+        if (shrink) {
+            // 收起动画:窗口保持原大小,动画结束后再缩小(否则会被窗口裁掉)
+            applyWindow(Math.max(lastW, winW), Math.max(lastH, winH), lastX, y, fl);
+            island.setGravityStart(false);
+            island.transition(v, tw, th, true, new Runnable() {
+                @Override public void run() {
+                    applyWindow(winW, winH, winX, y, fl);
+                    island.setGravityStart(newBub != null);
+                    addBubble(newBub, idleH);
+                }
+            });
+        } else {
+            applyWindow(winW, winH, winX, y, fl);
+            island.setGravityStart(bub != null);
+            addBubble(bub, idleH);
+            island.transition(v, tw, th, allowAnim, null);
+        }
         updateTick();
+    }
+
+    private void applyWindow(int w, int hh, int x, int y, int fl) {
+        if (w != lastW || hh != lastH || x != lastX || y != lastY || fl != lastFlags) {
+            lp.width = w; lp.height = hh; lp.x = x; lp.y = y; lp.flags = fl;
+            lastW = w; lastH = hh; lastX = x; lastY = y; lastFlags = fl;
+            try { wm.updateViewLayout(root, lp); } catch (Throwable ignored) { }
+        }
+    }
+
+    private void removeBubble() {
+        if (bubble != null && root != null) root.removeView(bubble);
+        bubble = null;
+        bubbleOn = false;
+    }
+
+    private void addBubble(View b, int size) {
+        removeBubble();
+        if (b == null || root == null) return;
+        bubble = b;
+        bubbleOn = true;
+        root.addView(b, new FrameLayout.LayoutParams(size, size, Gravity.TOP | Gravity.END));
+        b.setScaleX(0.4f);
+        b.setScaleY(0.4f);
+        b.setAlpha(0f);
+        b.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(320)
+                .setInterpolator(new android.view.animation.OvershootInterpolator(1.2f)).start();
     }
 
     private ArrayList<String> menuIds() {
@@ -429,18 +611,35 @@ final class IslandController {
         h.postDelayed(collapseR, ms);
     }
 
-    void touchPing() {
-        if (mode == MEDIA_X || mode == MENU || (mode == LIVE_X && !stickyLive)) {
+    /** 手指按住时暂停自动收起(iOS:触摸中的通知不会消失),松手后重新计时 */
+    void touchDown() {
+        if (mode == ALERT) h.removeCallbacks(collapseR);
+        else touchUp();
+    }
+
+    void touchUp() {
+        if (mode == ALERT) armCollapse(alertMs(current));
+        else if (mode == MEDIA_X || mode == MENU || (mode == LIVE_X && !stickyLive)) {
             armCollapse(Prefs.i(Prefs.MENU_TIMEOUT) * 1000L);
         }
     }
 
+    private long alertMs(Alert a) {
+        long ms = Prefs.i(Prefs.DURATION) * 1000L;
+        if (a != null && a.kind != Alert.NOTIF) ms = Math.min(ms, 3000);
+        return ms;
+    }
+
     // ═════════════════ 通知 / 提示 ═════════════════
     private void postAlert(Alert a) {
+        if (a.kind == Alert.NOTIF) addRecent(a);
         if (svc == null || !screenOn) return;
         if (mode == ALERT) {
             if (current != null && current.key != null && current.key.equals(a.key)) { showAlert(a); return; }
-            if (queue.size() < 4) queue.add(a);
+            removeQueued(a.key);
+            if (queue.size() < 6) queue.add(a);
+            // 更新分页圆点数量
+            if (current != null && current.kind == Alert.NOTIF && a.kind == Alert.NOTIF && !island.busy()) render(false);
             return;
         }
         showAlert(a);
@@ -448,17 +647,43 @@ final class IslandController {
 
     private void showAlert(Alert a) {
         current = a;
+        removeQueued(a.key);
         mode = ALERT;
         stickyLive = false;
         render(true);
-        long ms = Prefs.i(Prefs.DURATION) * 1000L;
-        if (a.kind != Alert.NOTIF) ms = Math.min(ms, 4000);
-        armCollapse(ms);
+        armCollapse(alertMs(a));
     }
 
     private void nextAlertOrBase() {
         Alert n = queue.poll();
         if (n != null) showAlert(n); else { current = null; goBase(); }
+    }
+
+    // ── 最近消息栈 ──
+    private int recentIndex(String key) {
+        if (key == null) return -1;
+        for (int i = 0; i < recent.size(); i++) if (key.equals(recent.get(i).key)) return i;
+        return -1;
+    }
+
+    private void addRecent(Alert a) {
+        int i = recentIndex(a.key);
+        if (i >= 0) recent.remove(i);
+        recent.add(0, a);
+        while (recent.size() > RECENT_MAX) recent.remove(recent.size() - 1);
+    }
+
+    private boolean removeRecent(String key) {
+        int i = recentIndex(key);
+        if (i < 0) return false;
+        recent.remove(i);
+        return true;
+    }
+
+    private void removeQueued(String key) {
+        if (key == null) return;
+        java.util.Iterator<Alert> it = queue.iterator();
+        while (it.hasNext()) if (key.equals(it.next().key)) it.remove();
     }
 
     void onNotification(Context ctx, StatusBarNotification sbn, int importance, boolean initial) {
@@ -474,14 +699,22 @@ final class IslandController {
             boolean ongoing = (n.flags & Notification.FLAG_ONGOING_EVENT) != 0;
             boolean chrono = ex != null && ex.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER);
             boolean call = Notification.CATEGORY_CALL.equals(n.category);
+            int pMax = ex != null ? ex.getInt(Notification.EXTRA_PROGRESS_MAX, 0) : 0;
+            boolean progress = ongoing && pMax > 0 && ex != null && !ex.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE)
+                    && Prefs.b(Prefs.SHOW_PROGRESS) && !Prefs.blocked(pkg);
 
-            if (call || (ongoing && chrono)) {
+            if (call || (ongoing && chrono) || progress) {
                 Alert a = build(ctx, sbn, call);
                 a.call = call;
                 a.chrono = chrono;
+                if (progress && !chrono && !call) {
+                    a.progress = Math.max(0, Math.min(100, Math.round(ex.getInt(Notification.EXTRA_PROGRESS, 0) * 100f / pMax)));
+                }
                 onLive(a);
                 return;
             }
+            // 原本是实时活动、现在不再满足(下载完成 / 计时结束):移出
+            if (lives.containsKey(sbn.getKey())) onLiveEnded(sbn.getKey());
             if (initial || ongoing || importance < 3) return;
             if (!Prefs.b(Prefs.SHOW_NOTIF) || Prefs.blocked(pkg)) return;
             Alert a = build(ctx, sbn, false);
@@ -496,19 +729,38 @@ final class IslandController {
 
     void onNotifRemoved(String key) {
         lastHash.remove(key);
-        if (lives.remove(key) != null) {
-            if (liveShown != null && key.equals(liveShown.key)) {
-                liveShown = null;
-                if (mode == LIVE_X) { goBase(); return; }
-            }
-            if (isBase(mode)) { mode = baseMode(); render(true); }
-        }
+        removeQueued(key);
+        boolean inRecent = removeRecent(key);
+        if (lives.containsKey(key)) { onLiveEnded(key); return; }
         if (mode == ALERT && current != null && key.equals(current.key)) nextAlertOrBase();
+        else if (inRecent && mode == ALERT && current != null && current.kind == Alert.NOTIF && island != null && !island.busy()) render(false);
+    }
+
+    private void onLiveEnded(String key) {
+        lives.remove(key);
+        hiddenLives.remove(key);
+        if (liveShown != null && key.equals(liveShown.key)) {
+            liveShown = null;
+            if (mode == LIVE_X) { goBase(); return; }
+        }
+        if (isBase(mode)) { mode = baseMode(); render(true); }
     }
 
     private void onLive(Alert a) {
-        lives.put(a.key, a);
+        Alert old = lives.put(a.key, a);
+        if (old != null && old.call && !old.chrono && a.chrono) hiddenLives.remove(a.key);   // 接通后重新显示
         if (svc == null || !screenOn) return;
+        // 进度更新:原地刷新紧凑视图,不重建
+        if (old != null && mode == LIVE_C && island.content() instanceof Panels.CompactLive
+                && a.key.equals(((Panels.CompactLive) island.content()).key()) && bestLive() == a
+                && old.chrono == a.chrono && old.call == a.call) {
+            ((Panels.CompactLive) island.content()).update(a);
+            return;
+        }
+        if (old != null && mode == LIVE_C && !a.call && bestLive() != a && bubbleLive != null && a.key.equals(bubbleLive.key)
+                && old.progress / 5 == a.progress / 5) {
+            return;   // 小圆岛进度变化很小时不重绘,省电
+        }
         if (a.call && !a.chrono) {            // 来电响铃:自动展开并常驻
             liveShown = a;
             stickyLive = true;
@@ -516,7 +768,8 @@ final class IslandController {
             h.removeCallbacks(collapseR);
             render(true);
         } else if (mode == LIVE_X && liveShown != null && a.key.equals(liveShown.key)) {
-            if (a.chrono) goBack(a); else { liveShown = a; render(false); }
+            if (a.call && a.chrono && (old == null || !old.chrono)) goBack(a);   // 来电接通 → 收为紧凑计时
+            else { liveShown = a; render(false); }
         } else if (isBase(mode)) {
             mode = baseMode();
             render(true);
@@ -534,6 +787,7 @@ final class IslandController {
         Alert a = new Alert();
         a.key = sbn.getKey();
         a.pkg = sbn.getPackageName();
+        a.postTime = sbn.getPostTime();
         a.app = label(ctx, a.pkg);
         CharSequence t = ex.getCharSequence(Notification.EXTRA_TITLE);
         if (t == null) t = ex.getCharSequence(Notification.EXTRA_TITLE_BIG);
@@ -628,6 +882,87 @@ final class IslandController {
         else if (mode >= MEDIA_X) goBase();
     }
 
+    /** 下滑:紧凑态展开(与点按相同) */
+    void onSwipeDown() {
+        if (mode == MEDIA_C || mode == LIVE_C || (mode == IDLE && Prefs.b(Prefs.IDLE_MENU))) onTap();
+    }
+
+    boolean canSwipeDown() { return mode == MEDIA_C || mode == LIVE_C || (mode == IDLE && Prefs.b(Prefs.IDLE_MENU)); }
+
+    /** 左右滑消去:通知、所有展开态、以及紧凑态的媒体/实时活动 */
+    boolean canSwipeH() { return mode != IDLE; }
+
+    /** 展开通知且最近消息不止一条:底部区域左右滑切换 */
+    boolean canSwitch() {
+        return mode == ALERT && current != null && current.kind == Alert.NOTIF
+                && recentIndex(current.key) >= 0 && recent.size() > 1;
+    }
+
+    /** dir = +1 更早的一条(左滑),-1 更新的一条(右滑) */
+    boolean hasPage(int dir) {
+        if (!canSwitch()) return false;
+        int ni = recentIndex(current.key) + dir;
+        return ni >= 0 && ni < recent.size();
+    }
+
+    void onSwitch(int dir) {
+        if (!hasPage(dir)) return;
+        haptic();
+        Alert n = recent.get(recentIndex(current.key) + dir);
+        current = n;
+        removeQueued(n.key);   // 已经看过,不再自动弹出
+        render(true);
+        armCollapse(alertMs(n));
+    }
+
+    /** 左右滑出后:通知 → 消去(移出消息栈,可选清除系统通知);紧凑活动 → 暂时隐藏;展开态 → 收起 */
+    void onSwipeDismiss() {
+        haptic();
+        switch (mode) {
+            case ALERT: {
+                Alert a = current;
+                if (a != null) {
+                    removeRecent(a.key);
+                    removeQueued(a.key);
+                    lastHash.remove(a.key);
+                    if (a.kind == Alert.NOTIF && !a.demo && Prefs.b(Prefs.SWIPE_CLEAR)) IslandNotificationListener.cancel(a.key);
+                }
+                nextAlertOrBase();
+                break;
+            }
+            case MEDIA_C: {
+                MediaInfo m = curMedia();
+                if (m != null) { if (m.demo) demoMedia = null; else hiddenMediaKey = m.key; }
+                goBase();
+                break;
+            }
+            case LIVE_C: {
+                Alert lv = bestLive();
+                if (lv != null) { if (lv.demo) lives.remove(lv.key); else hiddenLives.add(lv.key); }
+                goBase();
+                break;
+            }
+            default:
+                goBase();
+        }
+    }
+
+    /** 点分离小圆岛:展开第二个活动 */
+    void onBubbleTap() {
+        haptic();
+        if (bubbleMedia && curMedia() != null) {
+            mode = MEDIA_X;
+            render(true);
+            armCollapse(Prefs.i(Prefs.MENU_TIMEOUT) * 1000L);
+        } else if (bubbleLive != null) {
+            liveShown = bubbleLive;
+            stickyLive = false;
+            mode = LIVE_X;
+            render(true);
+            armCollapse(Prefs.i(Prefs.MENU_TIMEOUT) * 1000L);
+        }
+    }
+
     void onOutside() {
         if (mode == MEDIA_X || mode == MENU || mode == LIVE_X) goBase();
     }
@@ -689,6 +1024,14 @@ final class IslandController {
             case "settings":
                 goBase();
                 openSettings();
+                break;
+            case "camera":
+                goBase();
+                try {
+                    Intent ci = new Intent(android.provider.MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA);
+                    ci.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    (svc != null ? svc : app).startActivity(ci);
+                } catch (Throwable t) { toast("没有找到相机应用"); }
                 break;
             default: {
                 final int action;
@@ -823,6 +1166,7 @@ final class IslandController {
                 if (b == null) b = md.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON);
                 if (b != null) m.art = shrink(b);
             }
+            m.tint = (prev != null && m.key.equals(prev.key) && prev.tint != 0 && m.art == prev.art) ? prev.tint : dominant(m.art);
             if (prev != null && prev.pkg != null && prev.pkg.equals(m.pkg) && prev.appIcon != null) m.appIcon = prev.appIcon;
             else {
                 try { m.appIcon = app.getPackageManager().getApplicationIcon(m.pkg); } catch (Throwable ignored) { }
@@ -834,6 +1178,30 @@ final class IslandController {
             media = m;
         }
         onMediaChanged();
+    }
+
+    /** 封面主色:缩成 12×12 后按饱和度加权平均,并保证在黑色背景上足够亮 */
+    private static int dominant(Bitmap b) {
+        if (b == null) return 0;
+        try {
+            Bitmap s = Bitmap.createScaledBitmap(b.getConfig() == Bitmap.Config.HARDWARE ? b.copy(Bitmap.Config.ARGB_8888, false) : b, 12, 12, true);
+            float r = 0, g = 0, bl = 0, wsum = 0;
+            float[] hsv = new float[3];
+            for (int yy = 0; yy < 12; yy++) for (int xx = 0; xx < 12; xx++) {
+                int c = s.getPixel(xx, yy);
+                Color.colorToHSV(c, hsv);
+                float w = 0.05f + hsv[1] * hsv[2];
+                r += Color.red(c) * w; g += Color.green(c) * w; bl += Color.blue(c) * w; wsum += w;
+            }
+            int col = Color.rgb(Math.round(r / wsum), Math.round(g / wsum), Math.round(bl / wsum));
+            Color.colorToHSV(col, hsv);
+            if (hsv[1] < 0.18f) return 0;            // 接近灰色:用强调色
+            hsv[1] = Math.min(1f, Math.max(hsv[1], 0.45f));
+            hsv[2] = Math.max(hsv[2], 0.85f);
+            return Color.HSVToColor(hsv);
+        } catch (Throwable t) {
+            return 0;
+        }
     }
 
     private Bitmap shrink(Bitmap b) {
@@ -917,22 +1285,75 @@ final class IslandController {
             if (isBase(mode)) mode = baseMode();
             render(false);
         } else {
-            if (mode == ALERT && current != null && "demo".equals(current.key)) { render(false); armCollapse(Prefs.i(Prefs.DURATION) * 1000L); }
+            if (mode == ALERT && current != null && current.demo) { render(false); armCollapse(Prefs.i(Prefs.DURATION) * 1000L); }
             else demoAlert();
         }
     }
 
     void demoAlert() {
         if (svc == null) return;
-        Alert a = new Alert();
-        a.key = "demo";
-        a.app = "预览";
-        a.title = "灵动岛";
-        a.text = "这是一条预览通知,可用来调整大小、颜色和显示时长。";
-        try { a.icon = app.getPackageManager().getApplicationIcon(app.getPackageName()); } catch (Throwable ignored) { }
+        Drawable icon = null;
+        try { icon = app.getPackageManager().getApplicationIcon(app.getPackageName()); } catch (Throwable ignored) { }
+        // 3 条预览消息:可试左右滑消去、在底部左右滑切换
+        String[][] demo = {
+                {"灵动岛", "这是一条预览通知。在消息底部左右滑动可以切换消息,其他位置左右滑动消去。"},
+                {"小助手", "按住通知时不会自动收起,松手后重新计时。"},
+                {"提醒", "左滑看更早的消息,右滑看更新的消息。"},
+        };
         queue.clear();
-        showAlert(a);
+        long now = System.currentTimeMillis();
+        for (int i = demo.length - 1; i >= 0; i--) {
+            Alert a = new Alert();
+            a.key = "demo" + (i == 0 ? "" : String.valueOf(i));
+            a.demo = true;
+            a.app = "预览";
+            a.title = demo[i][0];
+            a.text = demo[i][1];
+            a.icon = icon;
+            a.postTime = now - i * 120_000L;
+            addRecent(a);
+        }
+        showAlert(recent.get(0));
     }
+
+    /** 预览"双活动":媒体 + 计时实时活动,展示分离小圆岛 */
+    void demoSplit() {
+        if (svc == null) return;
+        MediaInfo m = new MediaInfo();
+        m.demo = true;
+        m.pkg = app.getPackageName();
+        m.title = "示例歌曲";
+        m.artist = "灵动岛";
+        m.duration = 215000;
+        m.position = 62000;
+        m.state = PlaybackState.STATE_PLAYING;
+        m.updateTime = SystemClock.elapsedRealtime();
+        try { m.appIcon = app.getPackageManager().getApplicationIcon(m.pkg); } catch (Throwable ignored) { }
+        demoMedia = m;
+        Alert lv = new Alert();
+        lv.key = "demo-live";
+        lv.demo = true;
+        lv.app = "计时器";
+        lv.title = "计时器";
+        lv.chrono = true;
+        lv.when = System.currentTimeMillis();
+        lv.icon = m.appIcon;
+        lives.put(lv.key, lv);
+        h.removeCallbacks(collapseR);
+        mode = baseMode();
+        render(true);
+        h.removeCallbacks(demoSplitEndR);
+        h.postDelayed(demoSplitEndR, 15000);
+    }
+
+    private final Runnable demoSplitEndR = new Runnable() {
+        @Override public void run() {
+            lives.remove("demo-live");
+            if (liveShown != null && "demo-live".equals(liveShown.key)) liveShown = null;
+            demoMedia = null;
+            if (isBase(mode) || mode == MEDIA_X || mode == LIVE_X) goBase();
+        }
+    };
 
     void demoMenu() {
         if (svc == null) return;

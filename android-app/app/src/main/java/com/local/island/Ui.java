@@ -23,6 +23,20 @@ final class Ui {
         return g;
     }
 
+    static GradientDrawable oval(int color) {
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.OVAL);
+        g.setColor(color);
+        return g;
+    }
+
+    static void ovalClip(View v) {
+        v.setOutlineProvider(new ViewOutlineProvider() {
+            @Override public void getOutline(View vw, Outline o) { o.setOval(0, 0, vw.getWidth(), vw.getHeight()); }
+        });
+        v.setClipToOutline(true);
+    }
+
     static TextView text(Context c, String s, float sp, int color, boolean bold) {
         TextView t = new TextView(c);
         t.setText(s);

@@ -12,7 +12,9 @@ final class Prefs {
             HIDE_IDLE = "hideIdle", IDLE_MENU = "idleMenu", MENU_TIMEOUT = "menuTimeout",
             HIDE_LAND = "hideLand", SHOW_NOTIF = "showNotif", SHOW_MEDIA = "showMedia",
             SHOW_CHARGE = "showCharge", HAPTIC = "haptic", PRIVACY = "privacy",
-            MEDIA_KEEP = "mediaKeep", MENU_ITEMS = "menuItems", BLOCKED = "blocked";
+            MEDIA_KEEP = "mediaKeep", MENU_ITEMS = "menuItems", BLOCKED = "blocked",
+            SHOW_RINGER = "showRinger", SHOW_AUDIO = "showAudio", SHOW_PROGRESS = "showProgress",
+            SPLIT = "split", WAVE = "wave", TINT = "tint", SWIPE_CLEAR = "swipeClear";
 
     private static SharedPreferences sp;
     private static final HashMap<String, Object> DEF = new HashMap<>();
@@ -40,6 +42,13 @@ final class Prefs {
         DEF.put(MEDIA_KEEP, 15);   // 秒,暂停后保留
         DEF.put(MENU_ITEMS, "back,home,recents,notif,qs,lock,flash,sound");
         DEF.put(BLOCKED, "");
+        DEF.put(SHOW_RINGER, true);   // 静音/响铃/勿扰切换提示
+        DEF.put(SHOW_AUDIO, true);    // 耳机/蓝牙音频连接提示
+        DEF.put(SHOW_PROGRESS, true); // 下载等进度类实时活动
+        DEF.put(SPLIT, true);         // 两个活动同时存在时分离出小圆岛
+        DEF.put(WAVE, true);          // 播放时波形动起来
+        DEF.put(TINT, true);          // 波形使用封面主色
+        DEF.put(SWIPE_CLEAR, false);  // 滑动消去时同时清除系统通知
     }
 
     static void init(Context c) {

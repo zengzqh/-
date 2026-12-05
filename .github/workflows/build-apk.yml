@@ -2,10 +2,20 @@ name: Build APK
 
 on:
   push:
+    paths-ignore:
+      - 'DynamicIsland.apk'
   workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # 上一个版本(v1.0)的 APK 所在提交:用于把旧版本也发布到 Releases 资产列表
+  V10_COMMIT: 758a3a2cd96f63b524ff5d26116fe718122fc631
 
 jobs:
   build:
@@ -13,6 +23,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -38,6 +50,17 @@ jobs:
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
 
+      - name: Create fixed release keystore (first run only)
+        run: |
+          if [ ! -f android-app/keystore/release.jks ]; then
+            mkdir -p android-app/keystore
+            keytool -genkeypair -v -keystore android-app/keystore/release.jks \
+              -alias island -keyalg RSA -keysize 2048 -validity 36500 \
+              -storepass dynamicisland -keypass dynamicisland \
+              -dname "CN=DynamicIsland, OU=local, O=com.local.island, C=CN"
+            echo "NEW_KEYSTORE=1" >> "$GITHUB_ENV"
+          fi
+
       - name: Set up Gradle 8.4 (matches AGP 8.3.2)
         uses: gradle/actions/setup-gradle@v3
         with:
@@ -47,18 +70,51 @@ jobs:
         working-directory: android-app
         run: gradle assembleRelease --no-daemon --stacktrace
 
+      - name: Prepare assets
+        run: |
+          VER=$(grep -oP 'versionName "\K[^"]+' android-app/app/build.gradle)
+          echo "VER=$VER" >> "$GITHUB_ENV"
+          cp android-app/app/build/outputs/apk/release/app-release.apk "DynamicIsland-v$VER.apk"
+          cp android-app/app/build/outputs/apk/release/app-release.apk DynamicIsland.apk
+          ls -lh DynamicIsland*.apk
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs "DynamicIsland-v$VER.apk" | head -n 5
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DynamicIsland-release
-          path: android-app/app/build/outputs/apk/release/app-release.apk
+          name: DynamicIsland-v${{ env.VER }}
+          path: DynamicIsland-v${{ env.VER }}.apk
 
-      - name: Publish APK to repo
+      - name: Commit APK (and keystore on first run) back to branch
         run: |
-          cp android-app/app/build/outputs/apk/release/app-release.apk ./DynamicIsland.apk
-          ls -lh DynamicIsland.apk
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add DynamicIsland.apk
-          git commit -m "build: DynamicIsland.apk (release, com.local.island 1.0)"
-          git push origin HEAD:arena/b8c3af0b-repo
+          if [ "${NEW_KEYSTORE:-0}" = "1" ]; then git add android-app/keystore/release.jks; fi
+          if git diff --cached --quiet; then echo "nothing to commit"; exit 0; fi
+          git commit -m "build: DynamicIsland v$VER"
+          git pull --rebase origin "${GITHUB_REF_NAME}" || true
+          git push origin "HEAD:${GITHUB_REF_NAME}"
+
+      - name: Publish to GitHub Releases (current + previous version)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # 以前的版本 v1.0
+          if ! gh release view v1.0 >/dev/null 2>&1; then
+            git show "$V10_COMMIT:DynamicIsland.apk" > DynamicIsland-v1.0.apk
+            gh release create v1.0 DynamicIsland-v1.0.apk \
+              --target "$V10_COMMIT" --title "灵动岛 v1.0" --latest=false \
+              --notes-file .github/release-notes/v1.0.md
+          fi
+          # 当前版本
+          NOTES=".github/release-notes/v$VER.md"
+          [ -f "$NOTES" ] || NOTES=/dev/null
+          if gh release view "v$VER" >/dev/null 2>&1; then
+            gh release upload "v$VER" "DynamicIsland-v$VER.apk" --clobber
+          else
+            gh release create "v$VER" "DynamicIsland-v$VER.apk" \
+              --target "$GITHUB_SHA" --title "灵动岛 v$VER" --latest \
+              --notes-file "$NOTES"
+          fi
+          gh release list

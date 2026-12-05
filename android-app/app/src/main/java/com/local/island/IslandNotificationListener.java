@@ -6,9 +6,16 @@ import android.service.notification.StatusBarNotification;
 /** 读取通知,并获得访问媒体会话(MediaSession)的资格,用于媒体控制器。 */
 public class IslandNotificationListener extends NotificationListenerService {
     static boolean connected;
+    private static IslandNotificationListener inst;
+
+    /** 滑动消去时同时从系统通知栏清除(可在设置中开启) */
+    static void cancel(String key) {
+        try { if (inst != null && key != null) inst.cancelNotification(key); } catch (Throwable ignored) { }
+    }
 
     @Override public void onListenerConnected() {
         connected = true;
+        inst = this;
         IslandController c = IslandController.get();
         c.startMedia(this);
         try {
@@ -19,6 +26,7 @@ public class IslandNotificationListener extends NotificationListenerService {
 
     @Override public void onListenerDisconnected() {
         connected = false;
+        inst = null;
         IslandController.get().stopMedia();
     }
 

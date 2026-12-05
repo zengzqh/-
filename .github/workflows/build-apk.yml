@@ -100,21 +100,31 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set +e
+          gh --version | head -n 1
+          run() {   # 失败时把错误输出写成注解,便于排查
+            out=$("$@" 2>&1); rc=$?
+            echo "$out"
+            if [ $rc -ne 0 ]; then echo "::error title=release::$(echo "$* => $out" | tr '\n' ' ' | cut -c1-900)"; fi
+            return $rc
+          }
+          fail=0
           # 以前的版本 v1.0
           if ! gh release view v1.0 >/dev/null 2>&1; then
-            git show "$V10_COMMIT:DynamicIsland.apk" > DynamicIsland-v1.0.apk
-            gh release create v1.0 DynamicIsland-v1.0.apk \
-              --target "$V10_COMMIT" --title "灵动岛 v1.0" --latest=false \
-              --notes-file .github/release-notes/v1.0.md
+            git show "$V10_COMMIT:DynamicIsland.apk" > DynamicIsland-v1.0.apk || fail=1
+            ls -l DynamicIsland-v1.0.apk
+            run gh release create v1.0 --target "$V10_COMMIT" --title "灵动岛 v1.0" \
+              --notes-file .github/release-notes/v1.0.md || fail=1
           fi
+          [ -f DynamicIsland-v1.0.apk ] && run gh release upload v1.0 DynamicIsland-v1.0.apk --clobber
           # 当前版本
           NOTES=".github/release-notes/v$VER.md"
           [ -f "$NOTES" ] || NOTES=/dev/null
-          if gh release view "v$VER" >/dev/null 2>&1; then
-            gh release upload "v$VER" "DynamicIsland-v$VER.apk" --clobber
-          else
-            gh release create "v$VER" "DynamicIsland-v$VER.apk" \
-              --target "$GITHUB_SHA" --title "灵动岛 v$VER" --latest \
-              --notes-file "$NOTES"
+          if ! gh release view "v$VER" >/dev/null 2>&1; then
+            run gh release create "v$VER" --target "$GITHUB_SHA" --title "灵动岛 v$VER" \
+              --notes-file "$NOTES" || fail=1
           fi
+          run gh release upload "v$VER" "DynamicIsland-v$VER.apk" --clobber || fail=1
+          run gh release edit "v$VER" --latest || true
           gh release list
+          exit $fail

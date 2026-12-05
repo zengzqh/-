@@ -14,6 +14,7 @@ final class Prefs {
             SHOW_CHARGE = "showCharge", HAPTIC = "haptic", PRIVACY = "privacy",
             MEDIA_KEEP = "mediaKeep", MENU_ITEMS = "menuItems", BLOCKED = "blocked",
             SHOW_RINGER = "showRinger", SHOW_AUDIO = "showAudio", SHOW_PROGRESS = "showProgress",
+            MEDIA_W = "mediaW", MEDIA_H = "mediaH",
             SPLIT = "split", WAVE = "wave", TINT = "tint", SWIPE_CLEAR = "swipeClear";
 
     private static SharedPreferences sp;
@@ -25,6 +26,8 @@ final class Prefs {
         DEF.put(IDLE_W, 110);      // dp,待机宽
         DEF.put(IDLE_H, 32);       // dp,待机高
         DEF.put(EXP_W, 350);       // dp,展开宽
+        DEF.put(MEDIA_W, 194);     // dp,媒体缩小态宽(默认 = 待机宽 + 84)
+        DEF.put(MEDIA_H, 32);      // dp,媒体缩小态高
         DEF.put(RADIUS, 28);       // dp,展开圆角
         DEF.put(BG, 0xFF000000);
         DEF.put(FG, 0xFFFFFFFF);

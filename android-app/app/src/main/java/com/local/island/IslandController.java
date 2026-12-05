@@ -57,7 +57,7 @@ import java.util.List;
  */
 final class IslandController {
     static final int IDLE = 0, MEDIA_C = 1, LIVE_C = 2, ALERT = 3, MEDIA_X = 4, LIVE_X = 5, MENU = 6;
-    static final int PREVIEW_PILL = 0, PREVIEW_EXPANDED = 1;
+    static final int PREVIEW_PILL = 0, PREVIEW_EXPANDED = 1, PREVIEW_MEDIA = 2;
 
     private static IslandController inst;
     static IslandController get() {
@@ -439,10 +439,13 @@ final class IslandController {
         int tw, th;
         boolean expanded = false;
         switch (mode) {
-            case MEDIA_C:
-                v = new Panels.CompactMedia(c, curMedia(), compactW, idleH);
-                tw = compactW; th = idleH;
+            case MEDIA_C: {
+                int mw = Math.min(Ui.dp(Prefs.i(Prefs.MEDIA_W)), sw - Ui.dp(16));
+                int mh = Ui.dp(Prefs.i(Prefs.MEDIA_H));
+                v = new Panels.CompactMedia(c, curMedia(), mw, mh);
+                tw = mw; th = mh;
                 break;
+            }
             case LIVE_C: {
                 Alert a = bestLive();
                 v = new Panels.CompactLive(c, a, compactW, idleH);
@@ -497,8 +500,8 @@ final class IslandController {
             if (mode == MEDIA_C) bubbleLive = bestLive();
             else if (mediaVisible()) bubbleMedia = true;
             else bubbleLive = secondLive(bestLive());
-            if (bubbleMedia) bub = new Panels.Bubble(c, curMedia(), null, idleH);
-            else if (bubbleLive != null) bub = new Panels.Bubble(c, null, bubbleLive, idleH);
+            if (bubbleMedia) bub = new Panels.Bubble(c, curMedia(), null, th);
+            else if (bubbleLive != null) bub = new Panels.Bubble(c, null, bubbleLive, th);
             if (bub != null) {
                 bub.setOnClickListener(new View.OnClickListener() {
                     @Override public void onClick(View vv) { onBubbleTap(); }
@@ -506,7 +509,7 @@ final class IslandController {
             }
         }
         int gap = Ui.dp(7);
-        int extra = bub != null ? gap + idleH : 0;
+        int extra = bub != null ? gap + th : 0;
         final int winW = tw + extra, winH = th;
         final int x = Ui.dp(Prefs.i(Prefs.X)), y = Ui.dp(Prefs.i(Prefs.Y));
         final int winX = x + extra / 2;
@@ -516,27 +519,13 @@ final class IslandController {
         boolean show = mode != IDLE || idleVisible();
         island.setBackgroundColor(show ? Prefs.i(Prefs.BG) : 0);
 
-        final View newBub = bub;
-        boolean shrink = allowAnim && !bubbleOn && island.curW() > 0
-                && (tw < island.curW() || th < island.curH()) && lastW > 0;
+        // 收回:直接切换到目标尺寸(无动画,避免抖动);只有展开变大时才播放动画
+        boolean grow = island.curW() <= 0 || (tw >= island.curW() && th >= island.curH());
         removeBubble();
-        if (shrink) {
-            // 收起动画:窗口保持原大小,动画结束后再缩小(否则会被窗口裁掉)
-            applyWindow(Math.max(lastW, winW), Math.max(lastH, winH), lastX, y, fl);
-            island.setGravityStart(false);
-            island.transition(v, tw, th, true, new Runnable() {
-                @Override public void run() {
-                    applyWindow(winW, winH, winX, y, fl);
-                    island.setGravityStart(newBub != null);
-                    addBubble(newBub, idleH);
-                }
-            });
-        } else {
-            applyWindow(winW, winH, winX, y, fl);
-            island.setGravityStart(bub != null);
-            addBubble(bub, idleH);
-            island.transition(v, tw, th, allowAnim, null);
-        }
+        applyWindow(winW, winH, winX, y, fl);
+        island.setGravityStart(bub != null);
+        addBubble(bub, th);
+        island.transition(v, tw, th, allowAnim && grow, null);
         updateTick();
     }
 
@@ -1278,6 +1267,28 @@ final class IslandController {
     /** 设置变化时调用:让用户立刻看到效果 */
     void preview(int kind) {
         if (svc == null) return;
+        if (kind == PREVIEW_MEDIA) {
+            // 调整媒体缩小态尺寸时:显示示例媒体的缩小态,3 秒后恢复
+            if (demoMedia == null || mode != MEDIA_C) {
+                MediaInfo m = new MediaInfo();
+                m.demo = true;
+                m.pkg = app.getPackageName();
+                m.title = "示例歌曲";
+                m.artist = "灵动岛";
+                m.duration = 215000;
+                m.state = PlaybackState.STATE_PLAYING;
+                m.updateTime = SystemClock.elapsedRealtime();
+                try { m.appIcon = app.getPackageManager().getApplicationIcon(m.pkg); } catch (Throwable ignored) { }
+                demoMedia = m;
+            }
+            h.removeCallbacks(collapseR);
+            previewUntil = 0;
+            mode = MEDIA_C;
+            render(false);
+            h.removeCallbacks(mediaPreviewEndR);
+            h.postDelayed(mediaPreviewEndR, 3000);
+            return;
+        }
         if (kind == PREVIEW_PILL) {
             previewUntil = SystemClock.uptimeMillis() + 2500;
             h.removeCallbacks(previewR);
@@ -1289,6 +1300,12 @@ final class IslandController {
             else demoAlert();
         }
     }
+
+    private final Runnable mediaPreviewEndR = new Runnable() {
+        @Override public void run() {
+            if (demoMedia != null && mode == MEDIA_C) goBase();
+        }
+    };
 
     void demoAlert() {
         if (svc == null) return;

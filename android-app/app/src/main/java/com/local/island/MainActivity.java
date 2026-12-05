@@ -123,6 +123,8 @@ public class MainActivity extends Activity {
         slider(c3, "水平偏移", Prefs.X, -160, 160, "dp", IslandController.PREVIEW_PILL);
         slider(c3, "待机宽度", Prefs.IDLE_W, 60, 240, "dp", IslandController.PREVIEW_PILL);
         slider(c3, "待机高度", Prefs.IDLE_H, 20, 56, "dp", IslandController.PREVIEW_PILL);
+        slider(c3, "媒体缩小态宽度", Prefs.MEDIA_W, 100, 380, "dp", IslandController.PREVIEW_MEDIA);
+        slider(c3, "媒体缩小态高度", Prefs.MEDIA_H, 20, 64, "dp", IslandController.PREVIEW_MEDIA);
         slider(c3, "展开宽度", Prefs.EXP_W, 240, 420, "dp", IslandController.PREVIEW_EXPANDED);
         slider(c3, "展开圆角", Prefs.RADIUS, 12, 44, "dp", IslandController.PREVIEW_EXPANDED);
 

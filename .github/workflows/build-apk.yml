@@ -110,13 +110,15 @@ jobs:
           }
           fail=0
           # 以前的版本 v1.0
+          git show "$V10_COMMIT:DynamicIsland.apk" > DynamicIsland-v1.0.apk || fail=1
+          ls -l DynamicIsland-v1.0.apk
           if ! gh release view v1.0 >/dev/null 2>&1; then
-            git show "$V10_COMMIT:DynamicIsland.apk" > DynamicIsland-v1.0.apk || fail=1
-            ls -l DynamicIsland-v1.0.apk
             run gh release create v1.0 --target "$V10_COMMIT" --title "灵动岛 v1.0" \
               --notes-file .github/release-notes/v1.0.md || fail=1
           fi
-          [ -f DynamicIsland-v1.0.apk ] && run gh release upload v1.0 DynamicIsland-v1.0.apk --clobber
+          if ! gh release view v1.0 --json assets --jq '.assets[].name' 2>/dev/null | grep -q 'DynamicIsland-v1.0.apk'; then
+            run gh release upload v1.0 DynamicIsland-v1.0.apk --clobber || fail=1
+          fi
           # 当前版本
           NOTES=".github/release-notes/v$VER.md"
           [ -f "$NOTES" ] || NOTES=/dev/null

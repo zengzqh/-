@@ -40,8 +40,8 @@ public class MainActivity extends Activity {
             GREEN = 0xFF30D158, LINE = 0xFFE5E5EA;
 
     private LinearLayout page;
-    private TextView stA11y, stNotif;
-    private Button btA11y, btNotif;
+    private TextView stA11y, stNotif, stBt;
+    private Button btA11y, btNotif, btBt;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -93,6 +93,24 @@ public class MainActivity extends Activity {
         stNotif = (TextView) r2[0];
         btNotif = (Button) r2[1];
         btNotif.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
+        if (Build.VERSION.SDK_INT >= 31) {
+            divider(c1);
+            Object[] r3 = permRow(c1, "蓝牙(可选)", "用于蓝牙设备连接弹窗:显示设备名称、类型和电量。不扫描、不配对。");
+            stBt = (TextView) r3[0];
+            btBt = (Button) r3[1];
+            btBt.setOnClickListener(v -> {
+                if (btGranted()) {
+                    startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())));
+                } else if (!getSharedPreferences("island", MODE_PRIVATE).getBoolean("btAsked", false)
+                        || shouldShowRequestPermissionRationale(android.Manifest.permission.BLUETOOTH_CONNECT)) {
+                    getSharedPreferences("island", MODE_PRIVATE).edit().putBoolean("btAsked", true).apply();
+                    requestPermissions(new String[]{android.Manifest.permission.BLUETOOTH_CONNECT}, 7);
+                } else {   // 已被永久拒绝:去应用信息里手动开启
+                    Toast.makeText(this, "请在「权限」中允许「附近的设备」", Toast.LENGTH_LONG).show();
+                    startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())));
+                }
+            });
+        }
         divider(c1);
         note(c1, "Android 13+ 侧载安装的应用,权限开关可能是灰色的:请点下方按钮进入「应用信息」,右上角 ⋮ →「允许受限制的设置」,再回来开启。");
         c1.addView(button("打开应用信息", v -> {
@@ -115,6 +133,7 @@ public class MainActivity extends Activity {
         c2.addView(pr);
         note(c2, "操作:点胶囊或下滑展开 · 上滑/点空白处收起 · 长按胶囊打开本设置页。\n"
                 + "通知:左右滑动即可消去;有多条消息时,在消息底部(分页圆点处)左右滑动切换消息——左滑看更早的,右滑看更新的。按住通知时不会自动收起。\n"
+                + "媒体控制器:左侧 ♡ 喜欢,右侧切换 列表循环/单曲循环/随机/顺序(需音乐应用支持)。\n"
                 + "紧凑态(音乐/计时)左右滑可暂时隐藏该活动。两个活动同时进行时,第二个会分离成右侧小圆岛,点它即可展开。");
 
         // ── 位置与大小 ──
@@ -153,7 +172,10 @@ public class MainActivity extends Activity {
         toggle(c6, "充电/低电量提示", "插入充电器、电量不足时提示", Prefs.SHOW_CHARGE, -1);
         toggle(c6, "隐私模式", "通知只显示应用名,不显示内容", Prefs.PRIVACY, -1);
         toggle(c6, "静音 / 勿扰提示", "切换响铃、振动、静音或勿扰模式时显示", Prefs.SHOW_RINGER, -1);
-        toggle(c6, "耳机连接提示", "连接蓝牙耳机或有线耳机时显示", Prefs.SHOW_AUDIO, -1);
+        toggle(c6, "蓝牙设备连接弹窗", "耳机、音箱、手表、车载等连接时显示设备卡片(含电量)", Prefs.SHOW_BT, -1);
+        toggle(c6, "蓝牙设备断开提示", "设备断开时显示一条小胶囊", Prefs.BT_OFF_TIP, -1);
+        toggle(c6, "耳机连接提示", "插入有线耳机时显示;未授予蓝牙权限时也用于蓝牙耳机", Prefs.SHOW_AUDIO, -1);
+        toggle(c6, "媒体控制器:音量与输出设备", "展开媒体时显示音量条和当前输出设备,点设备可切换", Prefs.MEDIA_VOLUME, -1);
         toggle(c6, "进度实时活动", "下载、上传等带进度条的通知显示为进度环", Prefs.SHOW_PROGRESS, -1);
         toggle(c6, "双岛分离", "两个活动同时进行时,第二个显示为右侧小圆岛", Prefs.SPLIT, -1);
         toggle(c6, "动态音频波形", "播放时波形跳动(仅在可见时绘制)", Prefs.WAVE, -1);
@@ -205,7 +227,22 @@ public class MainActivity extends Activity {
         return s != null && s.contains(getPackageName() + "/");
     }
 
+    private boolean btGranted() {
+        return Build.VERSION.SDK_INT < 31 || checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    @Override public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
+        super.onRequestPermissionsResult(code, perms, res);
+        refreshStatus();
+    }
+
     private void refreshStatus() {
+        if (stBt != null) {
+            boolean g = btGranted();
+            stBt.setText(g ? "已开启" : "未开启");
+            stBt.setTextColor(g ? GREEN : SUB);
+            btBt.setText(g ? "管理" : "去开启");
+        }
         boolean a = a11yGranted(), n = notifGranted();
         stA11y.setText(a ? "已开启" : "未开启");
         stA11y.setTextColor(a ? GREEN : 0xFFFF453A);

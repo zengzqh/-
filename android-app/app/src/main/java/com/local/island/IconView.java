@@ -18,7 +18,10 @@ final class IconView extends View {
     // ── 简约线性图标 ──
     BACK = 10, HOME = 11, RECENTS = 12, NOTIF = 13, QS = 14, LOCK = 15, SHOT = 16, FLASH = 17,
             BELL = 18, BELL_OFF = 19, VIBRATE = 20, VOL_UP = 21, VOL_DOWN = 22, GEAR = 23,
-            MOON = 24, HEADPHONES = 25, CAMERA = 26, RING = 27, FLASH_ON = 28;
+            MOON = 24, HEADPHONES = 25, CAMERA = 26, RING = 27, FLASH_ON = 28,
+            HEART = 29, HEART_FILL = 30, REPEAT = 31, REPEAT_ONE = 32, SHUFFLE = 33, ORDER = 34,
+            BLUETOOTH = 35, OUTPUT = 36, WATCH = 37, KEYBOARD = 38, CAR = 39, SPEAKER_DEV = 40,
+            PHONE_DEV = 41, LAPTOP = 42;
 
     int type, color, level = 100;
     boolean charging;
@@ -26,6 +29,8 @@ final class IconView extends View {
     boolean animated;
     /** RING:进度 0..100 */
     int progress;
+    /** 线性图标相对视图短边的绘制比例 */
+    float scale = 1f;
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
     private final RectF r = new RectF();
@@ -147,7 +152,7 @@ final class IconView extends View {
     }
 
     private void line(Canvas c, float w, float h) {
-        float box = Math.min(w, h);
+        float box = Math.min(w, h) * scale;
         s = box / 24f;
         ox = (w - box) / 2f;
         oy = (h - box) / 2f;
@@ -275,6 +280,90 @@ final class IconView extends View {
                 rr(3, 7, 21, 19.5f, 2.8f);
                 mv(8.5f, 7); ln(10, 4.6f); ln(14, 4.6f); ln(15.5f, 7);
                 circle(12, 13.2f, 3.6f);
+                break;
+            case HEART:
+            case HEART_FILL:
+                mv(12, 20.3f);
+                path.cubicTo(X(5), Y(15.4f), X(2.6f), Y(12), X(2.6f), Y(8.7f));
+                path.cubicTo(X(2.6f), Y(5.9f), X(4.8f), Y(3.9f), X(7.4f), Y(3.9f));
+                path.cubicTo(X(9.3f), Y(3.9f), X(10.9f), Y(5), X(12), Y(6.6f));
+                path.cubicTo(X(13.1f), Y(5), X(14.7f), Y(3.9f), X(16.6f), Y(3.9f));
+                path.cubicTo(X(19.2f), Y(3.9f), X(21.4f), Y(5.9f), X(21.4f), Y(8.7f));
+                path.cubicTo(X(21.4f), Y(12), X(19), Y(15.4f), X(12), Y(20.3f));
+                path.close();
+                if (type == HEART_FILL) p.setStyle(Paint.Style.FILL_AND_STROKE);
+                break;
+            case REPEAT:
+            case REPEAT_ONE:
+                mv(4, 11.5f); ln(4, 9.5f); arc(4, 6.5f, 10, 12.5f, 180, 90); ln(19, 6.5f);
+                mv(16.3f, 3.8f); ln(19, 6.5f); ln(16.3f, 9.2f);
+                mv(20, 12.5f); ln(20, 14.5f); arc(14, 11.5f, 20, 17.5f, 0, 90); ln(5, 17.5f);
+                mv(7.7f, 20.2f); ln(5, 17.5f); ln(7.7f, 14.8f);
+                if (type == REPEAT_ONE) { mv(11, 10.9f); ln(12.4f, 10); ln(12.4f, 14.2f); }
+                break;
+            case SHUFFLE:
+                mv(3.5f, 7); ln(6.5f, 7);
+                path.cubicTo(X(10.5f), Y(7), X(12.5f), Y(17), X(16.5f), Y(17));
+                ln(20, 17);
+                mv(17.5f, 14.5f); ln(20, 17); ln(17.5f, 19.5f);
+                mv(3.5f, 17); ln(6.5f, 17);
+                path.cubicTo(X(10.5f), Y(17), X(12.5f), Y(7), X(16.5f), Y(7));
+                ln(20, 7);
+                mv(17.5f, 4.5f); ln(20, 7); ln(17.5f, 9.5f);
+                break;
+            case ORDER:
+                mv(4, 6.5f); ln(14, 6.5f);
+                mv(4, 12); ln(14, 12);
+                mv(4, 17.5f); ln(10.5f, 17.5f);
+                mv(18.5f, 5.5f); ln(18.5f, 18.5f);
+                mv(16, 16); ln(18.5f, 18.5f); ln(21, 16);
+                break;
+            case BLUETOOTH:
+                mv(6.8f, 7.6f); ln(17, 16.4f); ln(12, 21); ln(12, 3); ln(17, 7.6f); ln(6.8f, 16.4f);
+                break;
+            case OUTPUT:   // 音频输出(类 AirPlay):两道弧 + 底部三角
+                r.set(X(4), Y(3.5f), X(20), Y(19.5f));
+                path.addArc(r, 140, 260);
+                r.set(X(7.8f), Y(7.3f), X(16.2f), Y(15.7f));
+                path.addArc(r, 140, 260);
+                c.drawPath(path, p);
+                path.reset();
+                p.setStyle(Paint.Style.FILL);
+                mv(12, 15.6f); ln(16.2f, 21); ln(7.8f, 21); path.close();
+                break;
+            case WATCH:
+                rr(6.5f, 6, 17.5f, 18, 3.2f);
+                mv(9, 6); ln(9.8f, 3); ln(14.2f, 3); ln(15, 6);
+                mv(9, 18); ln(9.8f, 21); ln(14.2f, 21); ln(15, 18);
+                mv(12, 9.3f); ln(12, 12); ln(13.9f, 13.3f);
+                break;
+            case KEYBOARD:
+                rr(2.5f, 6, 21.5f, 18, 2.6f);
+                for (int i = 0; i < 5; i++) { mv(6.2f + i * 2.9f, 10); ln(6.3f + i * 2.9f, 10); }
+                mv(7.5f, 14.3f); ln(16.5f, 14.3f);
+                break;
+            case CAR:
+                mv(4, 16); ln(4, 12.5f); ln(6.2f, 7.6f);
+                path.quadTo(X(6.7f), Y(6.5f), X(7.9f), Y(6.5f));
+                ln(16.1f, 6.5f);
+                path.quadTo(X(17.3f), Y(6.5f), X(17.8f), Y(7.6f));
+                ln(20, 12.5f); ln(20, 16); path.close();
+                mv(4, 12.5f); ln(20, 12.5f);
+                mv(5.5f, 16); ln(5.5f, 19); ln(8, 19); ln(8, 16);
+                mv(16, 16); ln(16, 19); ln(18.5f, 19); ln(18.5f, 16);
+                break;
+            case SPEAKER_DEV:
+                rr(6, 2.8f, 18, 21.2f, 3);
+                circle(12, 14.6f, 3.3f);
+                circle(12, 7.4f, 1.1f);
+                break;
+            case PHONE_DEV:
+                rr(7, 2.8f, 17, 21.2f, 2.6f);
+                mv(11, 18.3f); ln(13, 18.3f);
+                break;
+            case LAPTOP:
+                rr(5, 5, 19, 15.5f, 1.8f);
+                mv(2.5f, 19); ln(21.5f, 19);
                 break;
             case RING: {
                 float st = Math.max(2f * s, Ui.dp(2.2f));

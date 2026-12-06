@@ -18,6 +18,13 @@ import android.graphics.drawable.Icon;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
 import android.app.NotificationManager;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothClass;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothManager;
+import android.media.Rating;
+import android.provider.Settings;
+import java.util.regex.Pattern;
 import android.graphics.Color;
 import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
@@ -100,6 +107,16 @@ final class IslandController {
     private final HashSet<Integer> knownAudio = new HashSet<>();
     private String lastAudioName;
     private long lastAudioAt;
+    // 媒体:喜欢 / 播放模式(本地记录,用于应用不回报状态时)
+    private final HashMap<String, Boolean> likedLocal = new HashMap<>();
+    private final HashSet<String> likeByName = new HashSet<>();
+    private final HashMap<String, Integer> modeByPkg = new HashMap<>();
+    // 蓝牙
+    private final LinkedHashMap<String, String> btConnected = new LinkedHashMap<>();
+    private final HashMap<String, Integer> btBattery = new HashMap<>();
+    private final HashMap<String, Long> btLastEvt = new HashMap<>();
+    private static final String ACTION_BT_BATTERY = "android.bluetooth.device.action.BATTERY_LEVEL_CHANGED";
+    private static final String EXTRA_BT_BATTERY = "android.bluetooth.device.extra.BATTERY_LEVEL";
 
     // 媒体
     private MediaInfo media, demoMedia;
@@ -155,8 +172,20 @@ final class IslandController {
         f.addAction(Intent.ACTION_BATTERY_LOW);
         f.addAction(AudioManager.RINGER_MODE_CHANGED_ACTION);
         f.addAction(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED);
+        f.addAction("android.media.VOLUME_CHANGED_ACTION");
         if (Build.VERSION.SDK_INT >= 33) app.registerReceiver(rcv, f, Context.RECEIVER_NOT_EXPORTED);
         else app.registerReceiver(rcv, f);
+
+        // 蓝牙广播由蓝牙进程(非 system_server)发出,且均为受保护广播,需用 EXPORTED 才能收到
+        IntentFilter bf = new IntentFilter();
+        bf.addAction(BluetoothDevice.ACTION_ACL_CONNECTED);
+        bf.addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED);
+        bf.addAction(BluetoothAdapter.ACTION_STATE_CHANGED);
+        bf.addAction(ACTION_BT_BATTERY);
+        try {
+            if (Build.VERSION.SDK_INT >= 33) app.registerReceiver(btRcv, bf, Context.RECEIVER_EXPORTED);
+            else app.registerReceiver(btRcv, bf);
+        } catch (Throwable ignored) { }
 
         try {
             cam = (CameraManager) s.getSystemService(Context.CAMERA_SERVICE);
@@ -195,6 +224,7 @@ final class IslandController {
         h.removeCallbacksAndMessages(null);
         if (svc != null) {
             try { app.unregisterReceiver(rcv); } catch (Throwable ignored) { }
+            try { app.unregisterReceiver(btRcv); } catch (Throwable ignored) { }
             try { if (cam != null && camId != null) cam.unregisterTorchCallback(torchCb); } catch (Throwable ignored) { }
             try { if (audio != null) audio.unregisterAudioDeviceCallback(audioCb); } catch (Throwable ignored) { }
             try { wm.removeView(root); } catch (Throwable ignored) { }
@@ -243,6 +273,10 @@ final class IslandController {
                 render(false);
             } else if (Intent.ACTION_POWER_CONNECTED.equals(a)) {
                 h.postDelayed(chargeR, 700);
+            } else if ("android.media.VOLUME_CHANGED_ACTION".equals(a)) {
+                if (mode == MEDIA_X && island != null && island.content() instanceof Panels.MediaPanel) {
+                    ((Panels.MediaPanel) island.content()).updateVolume();
+                }
             } else if (AudioManager.RINGER_MODE_CHANGED_ACTION.equals(a)) {
                 if (isInitialStickyBroadcast()) return;
                 int m = i.getIntExtra(AudioManager.EXTRA_RINGER_MODE, -1);
@@ -310,6 +344,7 @@ final class IslandController {
                 boolean wired = t == AudioDeviceInfo.TYPE_WIRED_HEADSET || t == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
                         || t == AudioDeviceInfo.TYPE_USB_HEADSET;
                 if (!bt && !wired) continue;
+                if (bt && hasBtPerm() && Prefs.b(Prefs.SHOW_BT)) continue;   // 蓝牙设备由蓝牙连接弹窗负责
                 CharSequence pn = d.getProductName();
                 String name = pn != null && pn.length() > 0 && !Build.MODEL.contentEquals(pn) ? pn.toString() : (bt ? "蓝牙耳机" : "耳机");
                 long now = SystemClock.uptimeMillis();
@@ -324,10 +359,140 @@ final class IslandController {
                 al.text = "已连接";
                 postAlert(al);
             }
+            refreshOutputChip();
         }
 
         @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] removed) {
             for (AudioDeviceInfo d : removed) knownAudio.remove(d.getId());
+            refreshOutputChip();
+        }
+    };
+
+    private void refreshOutputChip() {
+        if (mode == MEDIA_X && island != null && island.content() instanceof Panels.MediaPanel) {
+            ((Panels.MediaPanel) island.content()).updateOutput();
+        }
+    }
+
+    // ═════════════════ 蓝牙设备 ═════════════════
+    boolean hasBtPerm() {
+        return Build.VERSION.SDK_INT < 31
+                || app.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean btEnabled() {
+        try {
+            BluetoothManager bm = (BluetoothManager) app.getSystemService(Context.BLUETOOTH_SERVICE);
+            return bm != null && bm.getAdapter() != null && bm.getAdapter().isEnabled();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 快捷菜单"蓝牙"按钮下方的文字:已连接设备名 或 开/关 */
+    private String btLabel() {
+        String last = null;
+        for (String n : btConnected.values()) last = n;
+        if (last != null) return last;
+        return btEnabled() ? "蓝牙" : "蓝牙已关";
+    }
+
+    private static String btName(BluetoothDevice d) {
+        String n = null;
+        try { if (Build.VERSION.SDK_INT >= 30) n = d.getAlias(); } catch (Throwable ignored) { }
+        try { if (n == null || n.isEmpty()) n = d.getName(); } catch (Throwable ignored) { }
+        return n == null || n.isEmpty() ? "蓝牙设备" : n;
+    }
+
+    private static int btType(BluetoothDevice d) {
+        try {
+            BluetoothClass bc = d.getBluetoothClass();
+            if (bc == null) return Alert.DEV_GENERIC;
+            int dc = bc.getDeviceClass();
+            switch (bc.getMajorDeviceClass()) {
+                case BluetoothClass.Device.Major.AUDIO_VIDEO:
+                    if (dc == BluetoothClass.Device.AUDIO_VIDEO_CAR_AUDIO) return Alert.DEV_CAR;
+                    if (dc == BluetoothClass.Device.AUDIO_VIDEO_LOUDSPEAKER || dc == BluetoothClass.Device.AUDIO_VIDEO_HIFI_AUDIO
+                            || dc == BluetoothClass.Device.AUDIO_VIDEO_PORTABLE_AUDIO) return Alert.DEV_SPEAKER;
+                    return Alert.DEV_HEADPHONES;
+                case BluetoothClass.Device.Major.WEARABLE: return Alert.DEV_WATCH;
+                case BluetoothClass.Device.Major.PERIPHERAL: return Alert.DEV_KEYBOARD;
+                case BluetoothClass.Device.Major.PHONE: return Alert.DEV_PHONE;
+                case BluetoothClass.Device.Major.COMPUTER: return Alert.DEV_COMPUTER;
+                default: return Alert.DEV_GENERIC;
+            }
+        } catch (Throwable t) {
+            return Alert.DEV_GENERIC;
+        }
+    }
+
+    /** 电量:系统未公开接口,部分设备/系统可用;拿不到返回 -1(随后可能通过广播补上) */
+    private static int btBatteryOf(BluetoothDevice d) {
+        try {
+            Object v = BluetoothDevice.class.getMethod("getBatteryLevel").invoke(d);
+            return v instanceof Integer ? (Integer) v : -1;
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    private final BroadcastReceiver btRcv = new BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent i) {
+            String a = i.getAction();
+            if (BluetoothAdapter.ACTION_STATE_CHANGED.equals(a)) {
+                int st = i.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1);
+                if (st == BluetoothAdapter.STATE_OFF) btConnected.clear();
+                if (mode == MENU) render(false);
+                return;
+            }
+            BluetoothDevice d;
+            try {
+                d = Build.VERSION.SDK_INT >= 33 ? i.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice.class)
+                        : (BluetoothDevice) i.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
+            } catch (Throwable t) { d = null; }
+            if (d == null) return;
+            String addr = d.getAddress();
+            if (ACTION_BT_BATTERY.equals(a)) {
+                int lv = i.getIntExtra(EXTRA_BT_BATTERY, -1);
+                if (lv < 0) return;
+                btBattery.put(addr, lv);
+                if (mode == ALERT && current != null && current.kind == Alert.BT && addr.equals(current.address) && current.level != lv) {
+                    current.level = lv;
+                    if (island != null && !island.busy()) render(false);
+                }
+                return;
+            }
+            boolean on = BluetoothDevice.ACTION_ACL_CONNECTED.equals(a);
+            // 同一设备的 经典/LE 两条链路会各报一次:5 秒内去重
+            long now = SystemClock.uptimeMillis();
+            Long last = btLastEvt.get(addr + on);
+            btLastEvt.put(addr + on, now);
+            if (on && last != null && now - last < 5000) return;
+            String name = btName(d);
+            if (on) {
+                btConnected.remove(addr);
+                btConnected.put(addr, name);
+            } else {
+                if (btConnected.remove(addr) == null && last != null && now - last < 5000) return;
+            }
+            if (mode == MENU) render(false);
+            refreshOutputChip();
+            if (!screenOn) return;
+            if (on && !Prefs.b(Prefs.SHOW_BT)) return;
+            if (!on && !Prefs.b(Prefs.BT_OFF_TIP)) return;
+            Alert al = new Alert();
+            al.kind = on ? Alert.BT : Alert.BT_OFF;
+            al.key = "bt";
+            al.address = addr;
+            al.title = name;
+            al.text = on ? "已连接" : "已断开";
+            al.dev = btType(d);
+            int lv = btBatteryOf(d);
+            if (lv < 0) { Integer cached = btBattery.get(addr); lv = cached != null ? cached : -1; }
+            al.level = lv;
+            lastAudioName = name;      // 避免与"耳机连接"重复提示
+            lastAudioAt = now;
+            postAlert(al);
         }
     };
 
@@ -453,7 +618,12 @@ final class IslandController {
                 break;
             }
             case ALERT:
-                if (current.kind == Alert.NOTIF) {
+                if (current.kind == Alert.BT) {   // 蓝牙设备连接卡片(iOS AirPods 弹窗风格)
+                    v = new Panels.DevicePanel(c, current);
+                    tw = Math.min(expW, Ui.dp(330));
+                    th = 0;
+                    expanded = true;
+                } else if (current.kind == Alert.NOTIF) {
                     int idx = recentIndex(current.key);
                     v = new Panels.AlertPanel(c, current, Math.max(0, idx), idx >= 0 ? recent.size() : 0);
                     tw = expW;
@@ -477,7 +647,7 @@ final class IslandController {
                 break;
             case MENU: {
                 AudioManager am = (AudioManager) c.getSystemService(Context.AUDIO_SERVICE);
-                v = new Panels.MenuPanel(c, menuIds(), torchOn, am.getRingerMode());
+                v = new Panels.MenuPanel(c, menuIds(), torchOn, am.getRingerMode(), btEnabled(), btLabel());
                 tw = expW; th = 0;
                 expanded = true;
                 break;
@@ -615,7 +785,8 @@ final class IslandController {
 
     private long alertMs(Alert a) {
         long ms = Prefs.i(Prefs.DURATION) * 1000L;
-        if (a != null && a.kind != Alert.NOTIF) ms = Math.min(ms, 3000);
+        if (a != null && a.kind == Alert.BT) ms = Math.max(4000, Math.min(ms, 5000));
+        else if (a != null && a.kind != Alert.NOTIF) ms = Math.min(ms, 3000);
         return ms;
     }
 
@@ -849,6 +1020,11 @@ final class IslandController {
                 armCollapse(Prefs.i(Prefs.MENU_TIMEOUT) * 1000L);
                 break;
             case ALERT:
+                if (current != null && (current.kind == Alert.BT || current.kind == Alert.BT_OFF)) {
+                    nextAlertOrBase();
+                    openBtSettings();
+                    break;
+                }
                 if (current != null && current.content != null) send(current.content);
                 nextAlertOrBase();
                 break;
@@ -1014,6 +1190,13 @@ final class IslandController {
                 goBase();
                 openSettings();
                 break;
+            case "bluetooth":
+                goBase();
+                openBtSettings();
+                break;
+            case "output":
+                openOutputSwitcher();
+                break;
             case "camera":
                 goBase();
                 try {
@@ -1147,6 +1330,7 @@ final class IslandController {
                 m.duration = md.getLong(MediaMetadata.METADATA_KEY_DURATION);
             }
             m.key = m.pkg + "|" + m.title + "|" + m.artist + "|" + m.duration;
+            parseMediaExtras(best, ps, md, m);
             if (prev != null && m.key.equals(prev.key) && prev.art != null) {
                 m.art = prev.art;
             } else if (md != null) {
@@ -1220,6 +1404,205 @@ final class IslandController {
             mode = baseMode();
             render(true);
         }
+    }
+
+    // ═════════════════ 媒体:喜欢 / 播放模式 / 音量 / 输出 ═════════════════
+    // MediaSessionCompat(AndroidX)约定的命令,绝大多数音乐应用都支持
+    private static final long ACTION_SET_REPEAT_MODE = 1L << 18, ACTION_SET_SHUFFLE_MODE = 1L << 21;
+    private static final String CMD_REPEAT = "android.support.v4.media.session.action.SET_REPEAT_MODE",
+            ARG_REPEAT = "android.support.v4.media.session.action.ARGUMENT_REPEAT_MODE",
+            CMD_SHUFFLE = "android.support.v4.media.session.action.SET_SHUFFLE_MODE",
+            ARG_SHUFFLE = "android.support.v4.media.session.action.ARGUMENT_SHUFFLE_MODE";
+    private static final Pattern P_LIKE = Pattern.compile("(?i)(like|love|heart|favou?rite|喜欢|收藏|红心|♥|❤)");
+    private static final Pattern P_DISLIKE = Pattern.compile("(?i)(dislike|thumbs? ?down|不喜欢|讨厌|trash)");
+    private static final Pattern P_LIKED = Pattern.compile("(?i)(unlike|unlove|unfavou?rite|remove|取消|已喜欢|已收藏|^liked$|^loved$|^favou?rited$)");
+    private static final Pattern P_MODE = Pattern.compile("(?i)(repeat|loop|shuffle|random|循环|单曲|随机|顺序|播放模式|play ?mode)");
+
+    private static String caName(PlaybackState.CustomAction ca) {
+        return ca.getName() == null ? "" : ca.getName().toString().trim();
+    }
+
+    static int modeFromName(String n) {
+        if (n == null) return MediaInfo.MODE_UNKNOWN;
+        if (Pattern.compile("(?i)(repeat.?one|single|单曲)").matcher(n).find()) return MediaInfo.MODE_ONE;
+        if (Pattern.compile("(?i)(shuffle|random|随机)").matcher(n).find()) return MediaInfo.MODE_SHUFFLE;
+        if (Pattern.compile("(?i)(顺序|order|sequen|no.?repeat|repeat.?off)").matcher(n).find()) return MediaInfo.MODE_ORDER;
+        if (Pattern.compile("(?i)(repeat|loop|循环|列表)").matcher(n).find()) return MediaInfo.MODE_ALL;
+        return MediaInfo.MODE_UNKNOWN;
+    }
+
+    private void parseMediaExtras(MediaController mc, PlaybackState ps, MediaMetadata md, MediaInfo m) {
+        try {
+            List<PlaybackState.CustomAction> cas = ps.getCustomActions();
+            if (cas != null) for (PlaybackState.CustomAction ca : cas) {
+                String nm = caName(ca) + " " + ca.getAction();
+                if (m.likeAct == null && P_LIKE.matcher(nm).find() && !P_DISLIKE.matcher(nm).find()) m.likeAct = ca;
+                else if (m.modeAct == null && P_MODE.matcher(nm).find()) m.modeAct = ca;
+            }
+        } catch (Throwable ignored) { }
+        Boolean local = likedLocal.get(m.key);
+        if (m.likeAct != null) {
+            m.likeVia = MediaInfo.LIKE_CUSTOM;
+            String n = caName(m.likeAct), id = m.likeAct.getAction();
+            boolean byName = P_LIKED.matcher(n).find() || (id != null && Pattern.compile("(?i)(unlike|unfav|remove)").matcher(id).find());
+            if (byName) likeByName.add(m.pkg);
+            // 应用会随状态改名(喜欢 ↔ 取消喜欢)时以名称为准;否则用本地记录
+            m.liked = byName || (!likeByName.contains(m.pkg) && local != null && local);
+        } else if ((m.actions & PlaybackState.ACTION_SET_RATING) != 0) {
+            int rt = mc.getRatingType();
+            if (rt == Rating.RATING_HEART || rt == Rating.RATING_THUMB_UP_DOWN) {
+                m.likeVia = MediaInfo.LIKE_RATING;
+                m.ratingStyle = rt;
+                Rating r = md != null ? md.getRating(MediaMetadata.METADATA_KEY_USER_RATING) : null;
+                if (r != null && r.isRated()) m.liked = rt == Rating.RATING_HEART ? r.hasHeart() : r.isThumbUp();
+                else m.liked = local != null && local;
+            }
+        }
+        m.canRepeat = (m.actions & ACTION_SET_REPEAT_MODE) != 0;
+        m.canShuffle = (m.actions & ACTION_SET_SHUFFLE_MODE) != 0;
+        int byName = m.modeAct != null ? modeFromName(caName(m.modeAct) + " " + m.modeAct.getAction()) : MediaInfo.MODE_UNKNOWN;
+        Integer pm = modeByPkg.get(m.pkg);
+        m.playMode = byName != MediaInfo.MODE_UNKNOWN ? byName : (pm != null ? pm : MediaInfo.MODE_UNKNOWN);
+    }
+
+    private Panels.MediaPanel mediaPanel() {
+        return (mode == MEDIA_X && island != null && island.content() instanceof Panels.MediaPanel)
+                ? (Panels.MediaPanel) island.content() : null;
+    }
+
+    void mediaLike() {
+        MediaInfo m = curMedia();
+        if (m == null) return;
+        haptic();
+        boolean nv = !m.liked;
+        if (!m.demo) {
+            if (activeCtl == null) return;
+            try {
+                MediaController.TransportControls tc = activeCtl.getTransportControls();
+                if (m.likeVia == MediaInfo.LIKE_CUSTOM && m.likeAct != null) tc.sendCustomAction(m.likeAct, null);
+                else if (m.likeVia == MediaInfo.LIKE_RATING) {
+                    tc.setRating(m.ratingStyle == Rating.RATING_HEART ? Rating.newHeartRating(nv)
+                            : (nv ? Rating.newThumbRating(true) : Rating.newUnratedRating(Rating.RATING_THUMB_UP_DOWN)));
+                } else return;
+            } catch (Throwable t) { toast("该应用不支持"); return; }
+            if (m.key != null) likedLocal.put(m.key, nv);
+            if (likedLocal.size() > 200) likedLocal.clear();
+        }
+        m.liked = nv;
+        Panels.MediaPanel p = mediaPanel();
+        if (p != null) { p.bind(m); p.flash(nv ? "已喜欢" : "已取消喜欢"); }
+    }
+
+    private static int nextMode(int cur, boolean rep, boolean shuf) {
+        ArrayList<Integer> seq = new ArrayList<>();
+        if (rep) { seq.add(MediaInfo.MODE_ALL); seq.add(MediaInfo.MODE_ONE); }
+        if (shuf) seq.add(MediaInfo.MODE_SHUFFLE);
+        seq.add(MediaInfo.MODE_ORDER);
+        int i = seq.indexOf(cur);
+        return seq.get(i < 0 ? 0 : (i + 1) % seq.size());
+    }
+
+    void mediaMode() {
+        MediaInfo m = curMedia();
+        if (m == null) return;
+        haptic();
+        int nm;
+        if (m.demo) {
+            nm = nextMode(m.playMode, true, true);
+        } else {
+            if (activeCtl == null) return;
+            MediaController.TransportControls tc = activeCtl.getTransportControls();
+            try {
+                if (m.modeAct != null) {
+                    tc.sendCustomAction(m.modeAct, null);      // 应用自己的"播放模式"按钮
+                    nm = nextMode(m.playMode, true, true);
+                } else if (m.canRepeat || m.canShuffle) {
+                    nm = nextMode(m.playMode, m.canRepeat, m.canShuffle);
+                    if (m.canRepeat) {
+                        Bundle b = new Bundle();
+                        b.putInt(ARG_REPEAT, nm == MediaInfo.MODE_ONE ? 1 : nm == MediaInfo.MODE_ORDER ? 0 : 2);
+                        tc.sendCustomAction(CMD_REPEAT, b);
+                    }
+                    if (m.canShuffle) {
+                        Bundle b = new Bundle();
+                        b.putInt(ARG_SHUFFLE, nm == MediaInfo.MODE_SHUFFLE ? 1 : 0);
+                        tc.sendCustomAction(CMD_SHUFFLE, b);
+                    }
+                } else { toast("该应用不支持切换播放模式"); return; }
+            } catch (Throwable t) { toast("该应用不支持切换播放模式"); return; }
+            if (m.pkg != null) modeByPkg.put(m.pkg, nm);
+        }
+        m.playMode = nm;
+        Panels.MediaPanel p = mediaPanel();
+        if (p != null) { p.bind(m); p.flash(Panels.modeName(nm)); }
+    }
+
+    float volumeFraction() {
+        try {
+            AudioManager am = (AudioManager) app.getSystemService(Context.AUDIO_SERVICE);
+            int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+            return max > 0 ? am.getStreamVolume(AudioManager.STREAM_MUSIC) / (float) max : 0f;
+        } catch (Throwable t) {
+            return 0f;
+        }
+    }
+
+    void mediaVolume(float f) {
+        try {
+            AudioManager am = (AudioManager) app.getSystemService(Context.AUDIO_SERVICE);
+            int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+            int v = Math.round(f * max);
+            if (v != am.getStreamVolume(AudioManager.STREAM_MUSIC)) am.setStreamVolume(AudioManager.STREAM_MUSIC, v, 0);
+        } catch (Throwable ignored) { }
+    }
+
+    /** 当前音频输出:{名称, 类型 bt/wired/phone} */
+    String[] outputInfo() {
+        String wired = null;
+        try {
+            AudioManager am = (AudioManager) app.getSystemService(Context.AUDIO_SERVICE);
+            for (AudioDeviceInfo d : am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+                int t = d.getType();
+                if (t == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || t == 26 || t == 27) {
+                    CharSequence pn = d.getProductName();
+                    return new String[]{pn != null && pn.length() > 0 ? pn.toString() : "蓝牙", "bt"};
+                }
+                if (t == AudioDeviceInfo.TYPE_WIRED_HEADSET || t == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                        || t == AudioDeviceInfo.TYPE_USB_HEADSET) wired = "有线耳机";
+            }
+        } catch (Throwable ignored) { }
+        return wired != null ? new String[]{wired, "wired"} : new String[]{"本机", "phone"};
+    }
+
+    private Context uiCtx() { return svc != null ? svc : app; }
+
+    /** 切换音频输出设备(系统"媒体输出"面板);不可用时打开蓝牙设置 */
+    void openOutputSwitcher() {
+        MediaInfo m = curMedia();
+        String pkg = m != null && m.pkg != null ? m.pkg : app.getPackageName();
+        goBase();
+        try {
+            Intent i = new Intent("com.android.settings.panel.action.MEDIA_OUTPUT");
+            i.putExtra("com.android.settings.panel.extra.PACKAGE_NAME", pkg);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            if (i.resolveActivity(app.getPackageManager()) != null) { uiCtx().startActivity(i); return; }
+        } catch (Throwable ignored) { }
+        try {
+            Intent b = new Intent("com.android.systemui.action.LAUNCH_MEDIA_OUTPUT_DIALOG");
+            b.setPackage("com.android.systemui");
+            b.putExtra("package_name", pkg);
+            app.sendBroadcast(b);
+            return;
+        } catch (Throwable ignored) { }
+        openBtSettings();
+    }
+
+    void openBtSettings() {
+        try {
+            Intent i = new Intent(Settings.ACTION_BLUETOOTH_SETTINGS);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            uiCtx().startActivity(i);
+        } catch (Throwable t) { toast("无法打开蓝牙设置"); }
     }
 
     void mediaPrev() {

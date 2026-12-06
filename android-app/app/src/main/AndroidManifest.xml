@@ -4,6 +4,10 @@
     <!-- 仅用于读取已安装应用名称/图标(通知来源、黑名单),不联网 -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
 
+    <!-- 蓝牙设备连接弹窗:读取已连接设备的名称/类型/电量(Android 12+ 为运行时权限「附近的设备」,可选) -->
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+
     <application
         android:name=".App"
         android:allowBackup="false"

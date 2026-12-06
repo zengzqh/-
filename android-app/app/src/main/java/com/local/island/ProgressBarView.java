@@ -13,6 +13,8 @@ final class ProgressBarView extends View {
 
     private float f;
     boolean seekable;
+    /** 拖动过程中实时回调(音量条用) */
+    boolean live;
     private boolean dragging;
     Seek seek;
     private final int fg;
@@ -56,6 +58,7 @@ final class ProgressBarView extends View {
             case MotionEvent.ACTION_MOVE:
                 f = Math.max(0f, Math.min(1f, e.getX() / getWidth()));
                 invalidate();
+                if (live && seek != null) seek.onSeek(f);
                 return true;
             case MotionEvent.ACTION_UP:
                 dragging = false;

@@ -165,6 +165,12 @@ final class Panels {
                     iw = ih = Math.min(Ui.dp(18), h - Ui.dp(8));
                     valColor = a.level == 1 ? INDIGO : dim();
                     break;
+                case Alert.BT:
+                case Alert.BT_OFF:
+                    icon = new IconView(c, devIcon(a.dev), a.kind == Alert.BT ? fg : dim());
+                    iw = ih = Math.min(Ui.dp(20), h - Ui.dp(8));
+                    valColor = a.kind == Alert.BT ? GREEN : dim();
+                    break;
                 default: // AUDIO
                     icon = new IconView(c, IconView.HEADPHONES, fg);
                     iw = ih = Math.min(Ui.dp(20), h - Ui.dp(8));
@@ -308,12 +314,38 @@ final class Panels {
     }
 
     // ───────────── 展开态:媒体控制器 ─────────────
+    static int modeIcon(int mode) {
+        switch (mode) {
+            case MediaInfo.MODE_ONE: return IconView.REPEAT_ONE;
+            case MediaInfo.MODE_SHUFFLE: return IconView.SHUFFLE;
+            case MediaInfo.MODE_ORDER: return IconView.ORDER;
+            default: return IconView.REPEAT;
+        }
+    }
+
+    static String modeName(int mode) {
+        switch (mode) {
+            case MediaInfo.MODE_ONE: return "单曲循环";
+            case MediaInfo.MODE_SHUFFLE: return "随机播放";
+            case MediaInfo.MODE_ORDER: return "顺序播放";
+            default: return "列表循环";
+        }
+    }
+
     static final class MediaPanel extends LinearLayout implements Tickable {
         private final ImageView art, appIcon;
-        private final TextView title, artist, elapsed, remain;
-        private final ProgressBarView bar;
-        private final IconView play;
+        private final TextView title, artist, elapsed, remain, outName;
+        private final ProgressBarView bar, vol;
+        private final IconView play, like, modeBtn, outIcon;
+        private final LinearLayout volRow;
         private MediaInfo m;
+
+        private IconView ctrl(Context c, int type, int color, OnClickListener l) {
+            IconView v = new IconView(c, type, color);
+            v.setClickable(true);
+            v.setOnClickListener(l);
+            return v;
+        }
 
         MediaPanel(final Context c, MediaInfo info) {
             super(c);
@@ -354,6 +386,7 @@ final class Panels {
             Ui.roundClip(appIcon, Ui.dp(6));
             row.addView(appIcon, new LayoutParams(Ui.dp(24), Ui.dp(24)));
 
+            // 进度
             LinearLayout prog = new LinearLayout(c);
             prog.setOrientation(HORIZONTAL);
             prog.setGravity(Gravity.CENTER_VERTICAL);
@@ -376,31 +409,72 @@ final class Panels {
             remain.setGravity(Gravity.END);
             prog.addView(remain);
 
+            // 控制:喜欢 | 上一首 | 播放/暂停 | 下一首 | 播放模式
             LinearLayout ctr = new LinearLayout(c);
             ctr.setOrientation(HORIZONTAL);
-            ctr.setGravity(Gravity.CENTER);
+            ctr.setGravity(Gravity.CENTER_VERTICAL);
             addView(ctr, new LayoutParams(LayoutParams.MATCH_PARENT, Ui.dp(56)));
-            IconView prev = new IconView(c, IconView.PREV, fg);
-            prev.setClickable(true);
-            prev.setOnClickListener(new OnClickListener() {
+            like = ctrl(c, IconView.HEART, fg, new OnClickListener() {
+                @Override public void onClick(View v) { ctl.mediaLike(); }
+            });
+            IconView prev = ctrl(c, IconView.PREV, fg, new OnClickListener() {
                 @Override public void onClick(View v) { ctl.mediaPrev(); }
             });
-            play = new IconView(c, IconView.PLAY, fg);
-            play.setClickable(true);
-            play.setOnClickListener(new OnClickListener() {
+            play = ctrl(c, IconView.PLAY, fg, new OnClickListener() {
                 @Override public void onClick(View v) { ctl.mediaToggle(); }
             });
-            IconView next = new IconView(c, IconView.NEXT, fg);
-            next.setClickable(true);
-            next.setOnClickListener(new OnClickListener() {
+            IconView next = ctrl(c, IconView.NEXT, fg, new OnClickListener() {
                 @Override public void onClick(View v) { ctl.mediaNext(); }
             });
-            ctr.addView(prev, new LayoutParams(Ui.dp(64), Ui.dp(52)));
-            LayoutParams lpl = new LayoutParams(Ui.dp(76), Ui.dp(52));
-            lpl.leftMargin = Ui.dp(12);
-            lpl.rightMargin = Ui.dp(12);
-            ctr.addView(play, lpl);
-            ctr.addView(next, new LayoutParams(Ui.dp(64), Ui.dp(52)));
+            modeBtn = ctrl(c, IconView.REPEAT, fg, new OnClickListener() {
+                @Override public void onClick(View v) { ctl.mediaMode(); }
+            });
+            like.scale = 0.55f;      // 线性小图标,触摸区域仍然够大
+            modeBtn.scale = 0.55f;
+            ctr.addView(like, new LayoutParams(0, Ui.dp(40), 0.8f));
+            ctr.addView(prev, new LayoutParams(0, Ui.dp(52), 1f));
+            ctr.addView(play, new LayoutParams(0, Ui.dp(52), 1.15f));
+            ctr.addView(next, new LayoutParams(0, Ui.dp(52), 1f));
+            ctr.addView(modeBtn, new LayoutParams(0, Ui.dp(40), 0.8f));
+
+            // 音量 + 输出设备(蓝牙耳机等)
+            volRow = new LinearLayout(c);
+            volRow.setOrientation(HORIZONTAL);
+            volRow.setGravity(Gravity.CENTER_VERTICAL);
+            LayoutParams lv = new LayoutParams(LayoutParams.MATCH_PARENT, Ui.dp(32));
+            lv.topMargin = Ui.dp(2);
+            addView(volRow, lv);
+            volRow.addView(new IconView(c, IconView.VOL_DOWN, dim()), new LayoutParams(Ui.dp(18), Ui.dp(18)));
+            vol = new ProgressBarView(c, fg);
+            vol.seekable = true;
+            vol.live = true;
+            vol.seek = new ProgressBarView.Seek() {
+                @Override public void onSeek(float f) { ctl.mediaVolume(f); }
+            };
+            LayoutParams lvb = new LayoutParams(0, LayoutParams.MATCH_PARENT, 1f);
+            lvb.leftMargin = Ui.dp(8);
+            lvb.rightMargin = Ui.dp(8);
+            volRow.addView(vol, lvb);
+            volRow.addView(new IconView(c, IconView.VOL_UP, dim()), new LayoutParams(Ui.dp(18), Ui.dp(18)));
+            LinearLayout chip = new LinearLayout(c);
+            chip.setOrientation(HORIZONTAL);
+            chip.setGravity(Gravity.CENTER_VERTICAL);
+            chip.setPadding(Ui.dp(8), 0, Ui.dp(10), 0);
+            chip.setBackground(Ui.rect(Ui.alpha(fg, 30), Ui.dp(13)));
+            chip.setOnClickListener(new OnClickListener() {
+                @Override public void onClick(View v) { ctl.openOutputSwitcher(); }
+            });
+            outIcon = new IconView(c, IconView.OUTPUT, fg);
+            chip.addView(outIcon, new LayoutParams(Ui.dp(16), Ui.dp(16)));
+            outName = Ui.oneLine(c, "", 11, fg, false);
+            outName.setMaxWidth(Ui.dp(84));
+            LayoutParams lon = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+            lon.leftMargin = Ui.dp(4);
+            chip.addView(outName, lon);
+            LayoutParams lch = new LayoutParams(LayoutParams.WRAP_CONTENT, Ui.dp(26));
+            lch.leftMargin = Ui.dp(10);
+            volRow.addView(chip, lch);
+            volRow.setVisibility(Prefs.b(Prefs.MEDIA_VOLUME) ? VISIBLE : GONE);
 
             bind(info);
         }
@@ -415,7 +489,51 @@ final class Panels {
             appIcon.setImageDrawable(info.appIcon);
             play.setType(info.playing() ? IconView.PAUSE : IconView.PLAY);
             bar.seekable = info.duration > 0 && (info.demo || (info.actions & PlaybackState.ACTION_SEEK_TO) != 0);
+
+            boolean canLike = info.likeVia != MediaInfo.LIKE_NONE || info.demo;
+            like.setVisibility(canLike ? VISIBLE : INVISIBLE);
+            like.setType(info.liked ? IconView.HEART_FILL : IconView.HEART);
+            like.color = info.liked ? RED : fg();
+            like.invalidate();
+
+            boolean canMode = info.modeAct != null || info.canRepeat || info.canShuffle || info.demo;
+            modeBtn.setVisibility(canMode ? VISIBLE : INVISIBLE);
+            int pm = info.playMode;
+            modeBtn.setType(modeIcon(pm));
+            modeBtn.color = pm == MediaInfo.MODE_UNKNOWN ? dim() : fg();
+            modeBtn.invalidate();
+
+            updateVolume();
+            updateOutput();
             tick();
+        }
+
+        private final Runnable unflash = new Runnable() {
+            @Override public void run() {
+                artist.setTextColor(dim());
+                artist.setText(m == null || m.artist == null ? "" : m.artist);
+            }
+        };
+
+        /** 在歌手位置短暂显示提示(如 "单曲循环"、"已喜欢") */
+        void flash(String s) {
+            removeCallbacks(unflash);
+            artist.setTextColor(Prefs.i(Prefs.ACCENT));
+            artist.setText(s);
+            postDelayed(unflash, 1500);
+        }
+
+        void updateVolume() {
+            vol.setFraction(IslandController.get().volumeFraction());
+        }
+
+        void updateOutput() {
+            String[] o = IslandController.get().outputInfo();   // {名称, 类型}
+            outName.setText(o[0]);
+            int t = "bt".equals(o[1]) ? IconView.BLUETOOTH : "wired".equals(o[1]) ? IconView.HEADPHONES : IconView.OUTPUT;
+            outIcon.setType(t);
+            outIcon.color = "phone".equals(o[1]) ? fg() : Prefs.i(Prefs.ACCENT);
+            outIcon.invalidate();
         }
 
         @Override public void tick() {
@@ -433,6 +551,68 @@ final class Panels {
         }
     }
 
+    // ───────────── 展开态:蓝牙设备已连接(iOS AirPods 弹窗风格) ─────────────
+    static int devIcon(int dev) {
+        switch (dev) {
+            case Alert.DEV_HEADPHONES: return IconView.HEADPHONES;
+            case Alert.DEV_SPEAKER: return IconView.SPEAKER_DEV;
+            case Alert.DEV_WATCH: return IconView.WATCH;
+            case Alert.DEV_CAR: return IconView.CAR;
+            case Alert.DEV_KEYBOARD: return IconView.KEYBOARD;
+            case Alert.DEV_PHONE: return IconView.PHONE_DEV;
+            case Alert.DEV_COMPUTER: return IconView.LAPTOP;
+            default: return IconView.BLUETOOTH;
+        }
+    }
+
+    static final class DevicePanel extends LinearLayout {
+        DevicePanel(Context c, Alert a) {
+            super(c);
+            setOrientation(HORIZONTAL);
+            setGravity(Gravity.CENTER_VERTICAL);
+            setPadding(Ui.dp(16), Ui.dp(14), Ui.dp(18), Ui.dp(14));
+            int fg = fg();
+            FrameLayout box = new FrameLayout(c);
+            box.setBackground(Ui.rect(Ui.alpha(fg, 28), Ui.dp(14)));
+            box.addView(new IconView(c, devIcon(a.dev), fg), new FrameLayout.LayoutParams(Ui.dp(28), Ui.dp(28), Gravity.CENTER));
+            addView(box, new LayoutParams(Ui.dp(48), Ui.dp(48)));
+
+            LinearLayout col = new LinearLayout(c);
+            col.setOrientation(VERTICAL);
+            LayoutParams lc = new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
+            lc.leftMargin = Ui.dp(12);
+            lc.rightMargin = Ui.dp(8);
+            addView(col, lc);
+            col.addView(Ui.oneLine(c, a.title == null ? "蓝牙设备" : a.title, 15, fg, true));
+            LinearLayout st = new LinearLayout(c);
+            st.setOrientation(HORIZONTAL);
+            st.setGravity(Gravity.CENTER_VERTICAL);
+            LayoutParams lst = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+            lst.topMargin = Ui.dp(4);
+            col.addView(st, lst);
+            st.addView(new IconView(c, IconView.BLUETOOTH, Prefs.i(Prefs.ACCENT)), new LayoutParams(Ui.dp(13), Ui.dp(13)));
+            TextView t = Ui.oneLine(c, a.text == null ? "已连接" : a.text, 12, dim(), false);
+            LayoutParams lt = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+            lt.leftMargin = Ui.dp(4);
+            st.addView(t, lt);
+
+            if (a.level >= 0) {   // 电量(设备支持上报时)
+                LinearLayout bat = new LinearLayout(c);
+                bat.setOrientation(VERTICAL);
+                bat.setGravity(Gravity.CENTER_HORIZONTAL);
+                FrameLayout ring = new FrameLayout(c);
+                IconView rv = new IconView(c, IconView.RING, a.level <= 20 ? RED : GREEN);
+                rv.progress = a.level;
+                ring.addView(rv, new FrameLayout.LayoutParams(Ui.dp(40), Ui.dp(40), Gravity.CENTER));
+                TextView pct = Ui.text(c, String.valueOf(a.level), 12, fg, true);
+                pct.setGravity(Gravity.CENTER);
+                ring.addView(pct, new FrameLayout.LayoutParams(Ui.dp(40), Ui.dp(40), Gravity.CENTER));
+                bat.addView(ring, new LayoutParams(Ui.dp(40), Ui.dp(40)));
+                addView(bat);
+            }
+        }
+    }
+
     // ───────────── 展开态:快捷菜单(简约线性图标) ─────────────
     static final String[][] MENU_ITEMS = {
             {"back", "返回"},
@@ -445,6 +625,8 @@ final class Panels {
             {"flash", "手电筒"},
             {"sound", "响铃模式"},
             {"camera", "相机"},
+            {"bluetooth", "蓝牙"},
+            {"output", "输出设备"},
             {"volup", "音量+"},
             {"voldown", "音量-"},
             {"settings", "灵动岛设置"},
@@ -462,6 +644,8 @@ final class Panels {
             case "flash": return IconView.FLASH;
             case "sound": return IconView.BELL;
             case "camera": return IconView.CAMERA;
+            case "bluetooth": return IconView.BLUETOOTH;
+            case "output": return IconView.OUTPUT;
             case "volup": return IconView.VOL_UP;
             case "voldown": return IconView.VOL_DOWN;
             default: return IconView.GEAR;
@@ -469,7 +653,7 @@ final class Panels {
     }
 
     static final class MenuPanel extends LinearLayout {
-        MenuPanel(Context c, ArrayList<String> ids, boolean torchOn, int ringer) {
+        MenuPanel(Context c, ArrayList<String> ids, boolean torchOn, int ringer, boolean btOn, String btLabel) {
             super(c);
             setOrientation(VERTICAL);
             setPadding(Ui.dp(14), Ui.dp(16), Ui.dp(14), Ui.dp(10));
@@ -499,6 +683,7 @@ final class Panels {
                 int icon = menuIcon(id);
                 boolean active = false;
                 if (id.equals("flash")) { active = torchOn; if (torchOn) icon = IconView.FLASH_ON; }
+                if (id.equals("bluetooth")) { active = btOn; label = btLabel; }
                 if (id.equals("sound")) {
                     if (ringer == AudioManager.RINGER_MODE_VIBRATE) { icon = IconView.VIBRATE; label = "振动"; active = true; }
                     else if (ringer == AudioManager.RINGER_MODE_SILENT) { icon = IconView.BELL_OFF; label = "静音"; active = true; }

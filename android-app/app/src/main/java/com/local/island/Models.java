@@ -19,6 +19,19 @@ final class MediaInfo {
     int tint;          // 封面主色(0 = 未取到),用于波形着色
     boolean demo;
 
+    // ── 喜欢 ──
+    static final int LIKE_NONE = 0, LIKE_CUSTOM = 1, LIKE_RATING = 2;
+    int likeVia = LIKE_NONE;          // 通过应用自定义动作 / 系统评分(Rating) 实现
+    boolean liked;
+    PlaybackState.CustomAction likeAct;
+    int ratingStyle;                  // Rating.RATING_HEART / RATING_THUMB_UP_DOWN
+
+    // ── 播放模式(循环 / 单曲 / 随机 / 顺序) ──
+    static final int MODE_ALL = 0, MODE_ONE = 1, MODE_SHUFFLE = 2, MODE_ORDER = 3, MODE_UNKNOWN = -1;
+    PlaybackState.CustomAction modeAct;   // 应用自己提供的"播放模式"按钮(优先)
+    boolean canRepeat, canShuffle;        // 应用支持标准的 设置循环/随机 命令
+    int playMode = MODE_UNKNOWN;
+
     boolean playing() {
         return state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING;
     }
@@ -40,7 +53,12 @@ final class Act {
 
 /** 通知 / 实时活动(来电、计时、进度) / 状态提示(充电、静音、勿扰、耳机) */
 final class Alert {
-    static final int NOTIF = 0, CHARGE = 1, LOW = 2, RINGER = 3, DND = 4, AUDIO = 5;
+    static final int NOTIF = 0, CHARGE = 1, LOW = 2, RINGER = 3, DND = 4, AUDIO = 5, BT = 6, BT_OFF = 7;
+    // 蓝牙设备类别(用于图标)
+    static final int DEV_GENERIC = 0, DEV_HEADPHONES = 1, DEV_SPEAKER = 2, DEV_WATCH = 3, DEV_CAR = 4,
+            DEV_KEYBOARD = 5, DEV_PHONE = 6, DEV_COMPUTER = 7;
+    int dev;
+    String address;
     int kind = NOTIF;
     String key, pkg, app, title, text;
     Drawable icon;

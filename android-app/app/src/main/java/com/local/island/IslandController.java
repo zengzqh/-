@@ -1449,6 +1449,7 @@ final class IslandController {
             if (m.state == PlaybackState.STATE_PAUSED) {
                 m.pausedAt = (prev != null && prev.state == PlaybackState.STATE_PAUSED && m.pkg.equals(prev.pkg))
                         ? prev.pausedAt : SystemClock.elapsedRealtime();
+                if (prev != null && prev.generic) m.pausedAt = 0;   // 视频等播放结束后,不让旧的暂停会话突然冒出来
             }
             media = m;
         }

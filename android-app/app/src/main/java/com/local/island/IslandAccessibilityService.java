@@ -15,7 +15,12 @@ public class IslandAccessibilityService extends AccessibilityService {
         IslandController.get().attach(this);
     }
 
-    @Override public void onAccessibilityEvent(AccessibilityEvent event) { /* 不处理任何事件,省电 */ }
+    /** 只取前台应用包名(用于判断"是谁在播放"),不读取任何屏幕内容 */
+    @Override public void onAccessibilityEvent(AccessibilityEvent event) {
+        if (event != null && event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && event.getPackageName() != null) {
+            IslandController.get().onForeground(event.getPackageName().toString());
+        }
+    }
 
     @Override public void onInterrupt() { }
 

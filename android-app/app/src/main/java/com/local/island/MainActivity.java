@@ -84,7 +84,7 @@ public class MainActivity extends Activity {
 
         // ── 权限 ──
         LinearLayout c1 = card("必要权限");
-        Object[] r1 = permRow(c1, "无障碍服务", "显示灵动岛悬浮窗,并为快捷菜单提供返回/主页/锁屏/截屏等操作。不会读取屏幕内容。");
+        Object[] r1 = permRow(c1, "无障碍服务", "显示灵动岛悬浮窗,并为快捷菜单提供返回/主页/锁屏/截屏等操作;识别前台应用以判断播放来源。不会读取屏幕内容。");
         stA11y = (TextView) r1[0];
         btA11y = (Button) r1[1];
         btA11y.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
@@ -169,6 +169,7 @@ public class MainActivity extends Activity {
         LinearLayout c6 = card("功能");
         toggle(c6, "通知提示", "收到通知时展开显示", Prefs.SHOW_NOTIF, -1);
         toggle(c6, "媒体控制器", "音乐/视频播放时显示封面,点开可控制", Prefs.SHOW_MEDIA, -1);
+        toggle(c6, "适配所有播放来源", "视频、浏览器等没有媒体控件的应用播放时也显示;这类来源只显示,不发送任何控制,不影响播放", Prefs.SHOW_ANY_AUDIO, -1);
         toggle(c6, "充电/低电量提示", "插入充电器、电量不足时提示", Prefs.SHOW_CHARGE, -1);
         toggle(c6, "隐私模式", "通知只显示应用名,不显示内容", Prefs.PRIVACY, -1);
         toggle(c6, "静音 / 勿扰提示", "切换响铃、振动、静音或勿扰模式时显示", Prefs.SHOW_RINGER, -1);

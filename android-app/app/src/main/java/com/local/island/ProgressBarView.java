@@ -46,27 +46,43 @@ final class ProgressBarView extends View {
         }
     }
 
+    private float startX, startF;
+    private boolean moved;
+
+    /**
+     * 只有"拖动"才会改变(相对拖动,和 iOS 一样从当前位置开始);
+     * 单纯点一下不做任何事,避免误触导致跳进度 / 音量突变,不影响正在播放的内容。
+     */
     @Override public boolean onTouchEvent(MotionEvent e) {
         if (!seekable) return false;
+        int slop = android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop();
+        float w = Math.max(1, getWidth());
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 getParent().requestDisallowInterceptTouchEvent(true);
-                dragging = true;
-                f = Math.max(0f, Math.min(1f, e.getX() / getWidth()));
-                invalidate();
+                startX = e.getX();
+                startF = f;
+                moved = false;
                 return true;
-            case MotionEvent.ACTION_MOVE:
-                f = Math.max(0f, Math.min(1f, e.getX() / getWidth()));
-                invalidate();
-                if (live && seek != null) seek.onSeek(f);
+            case MotionEvent.ACTION_MOVE: {
+                float dx = e.getX() - startX;
+                if (!moved && Math.abs(dx) > slop) { moved = true; dragging = true; startX = e.getX(); dx = 0; }
+                if (moved) {
+                    f = Math.max(0f, Math.min(1f, startF + dx / w));
+                    invalidate();
+                    if (live && seek != null) seek.onSeek(f);
+                }
                 return true;
+            }
             case MotionEvent.ACTION_UP:
+                if (moved && seek != null) seek.onSeek(f);
+                moved = false;
                 dragging = false;
-                f = Math.max(0f, Math.min(1f, e.getX() / getWidth()));
                 invalidate();
-                if (seek != null) seek.onSeek(f);
                 return true;
             case MotionEvent.ACTION_CANCEL:
+                if (moved) f = startF;
+                moved = false;
                 dragging = false;
                 invalidate();
                 return true;

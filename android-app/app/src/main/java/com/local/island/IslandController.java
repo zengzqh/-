@@ -38,7 +38,11 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.IBinder;
+import android.os.Parcel;
 import android.os.PowerManager;
+import android.os.ResultReceiver;
+import android.view.KeyEvent;
 import android.os.SystemClock;
 import android.service.notification.StatusBarNotification;
 import android.view.Gravity;
@@ -111,6 +115,13 @@ final class IslandController {
     private final HashMap<String, Boolean> likedLocal = new HashMap<>();
     private final HashSet<String> likeByName = new HashSet<>();
     private final HashMap<String, Integer> modeByPkg = new HashMap<>();
+    // MediaSessionCompat 的"扩展接口"(用来读取真实的 循环/随机 状态)
+    private final HashMap<MediaSession.Token, IBinder> extraBinders = new HashMap<>();
+    private final HashSet<MediaSession.Token> extraAsked = new HashSet<>();
+    // 媒体通知上的按钮(部分国产音乐应用只在通知里提供 喜欢/播放模式)
+    private final HashMap<String, PendingIntent> notifModePi = new HashMap<>(), notifLikePi = new HashMap<>();
+    private long skipGraceUntil;
+    private int modeBeforeTap = -2;
     // 蓝牙
     private final LinkedHashMap<String, String> btConnected = new LinkedHashMap<>();
     private final HashMap<String, Integer> btBattery = new HashMap<>();
@@ -853,7 +864,11 @@ final class IslandController {
             Notification n = sbn.getNotification();
             if (n == null) return;
             Bundle ex = n.extras;
-            if (ex != null && ex.containsKey(Notification.EXTRA_MEDIA_SESSION)) return;
+            if (ex != null && ex.containsKey(Notification.EXTRA_MEDIA_SESSION)) {
+                captureMediaNotifActions(pkg, n);
+                scheduleRefresh();     // 有的应用切歌时只更新通知,会话回调来得晚
+                return;
+            }
             if (Notification.CATEGORY_TRANSPORT.equals(n.category)) return;
             if ((n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) return;
             boolean ongoing = (n.flags & Notification.FLAG_ONGOING_EVENT) != 0;
@@ -1247,6 +1262,8 @@ final class IslandController {
         }
         tracked.clear();
         cbs.clear();
+        extraBinders.clear();
+        extraAsked.clear();
         msm = null;
         media = null;
         activeCtl = null;
@@ -1266,6 +1283,8 @@ final class IslandController {
             boolean still = false;
             for (MediaController n : list) if (n.getSessionToken().equals(old.getSessionToken())) still = true;
             if (!still) {
+                extraBinders.remove(old.getSessionToken());
+                extraAsked.remove(old.getSessionToken());
                 MediaController.Callback cb = cbs.remove(old.getSessionToken());
                 if (cb != null) try { old.unregisterCallback(cb); } catch (Throwable ignored) { }
             }
@@ -1286,6 +1305,21 @@ final class IslandController {
         refreshMediaR.run();
     }
 
+    private static final Pattern P_NOTIF_MODE = Pattern.compile("(?i)(repeat|loop|shuffle|random|循环|单曲|随机|顺序|播放模式|play ?mode)");
+    private static final Pattern P_NOTIF_LIKE = Pattern.compile("(?i)(like|love|heart|favou?rite|喜欢|收藏|红心)");
+
+    private void captureMediaNotifActions(String pkg, Notification n) {
+        PendingIntent mode = null, like = null;
+        if (n.actions != null) for (Notification.Action ac : n.actions) {
+            if (ac == null || ac.actionIntent == null || ac.title == null) continue;
+            String t = ac.title.toString();
+            if (mode == null && P_NOTIF_MODE.matcher(t).find()) mode = ac.actionIntent;
+            else if (like == null && P_NOTIF_LIKE.matcher(t).find() && !P_DISLIKE.matcher(t).find()) like = ac.actionIntent;
+        }
+        if (mode != null) notifModePi.put(pkg, mode); else notifModePi.remove(pkg);
+        if (like != null) notifLikePi.put(pkg, like); else notifLikePi.remove(pkg);
+    }
+
     private void scheduleRefresh() {
         h.removeCallbacks(refreshMediaR);
         h.postDelayed(refreshMediaR, 80);   // 合并连续回调,避免界面频繁重建
@@ -1295,29 +1329,46 @@ final class IslandController {
         @Override public void run() { refreshMedia(); }
     };
 
-    private void refreshMedia() {
-        MediaController best = null;
-        for (MediaController mc : tracked) {
+    private static int stateOf(MediaController mc) {
+        try {
             PlaybackState ps = mc.getPlaybackState();
-            if (ps != null && (ps.getState() == PlaybackState.STATE_PLAYING || ps.getState() == PlaybackState.STATE_BUFFERING)) { best = mc; break; }
+            return ps == null ? PlaybackState.STATE_NONE : ps.getState();
+        } catch (Throwable t) {
+            return PlaybackState.STATE_NONE;
         }
-        if (best == null) {
-            for (MediaController mc : tracked) {
-                PlaybackState ps = mc.getPlaybackState();
-                if (ps != null && ps.getState() == PlaybackState.STATE_PAUSED) { best = mc; break; }
-            }
+    }
+
+    private void refreshMedia() {
+        // 1) 优先保持当前会话(避免切歌的过渡状态里跳到别的应用)
+        MediaController cur = null;
+        if (activeCtl != null) {
+            for (MediaController mc : tracked) if (mc.getSessionToken().equals(activeCtl.getSessionToken())) { cur = mc; break; }
         }
+        boolean inGrace = SystemClock.uptimeMillis() < skipGraceUntil;
+        MediaController best = null;
+        if (cur != null && (MediaInfo.active(stateOf(cur)) || inGrace)) best = cur;
+        if (best == null) for (MediaController mc : tracked) if (MediaInfo.active(stateOf(mc))) { best = mc; break; }
+        if (best == null && cur != null && stateOf(cur) == PlaybackState.STATE_PAUSED) best = cur;
+        if (best == null) for (MediaController mc : tracked) if (stateOf(mc) == PlaybackState.STATE_PAUSED) { best = mc; break; }
         MediaInfo prev = media;
+        if (best == null && inGrace && prev != null) {
+            // 切歌途中会话短暂消失/停止:保持原样,稍后再看
+            h.removeCallbacks(refreshMediaR);
+            h.postDelayed(refreshMediaR, Math.max(100, skipGraceUntil - SystemClock.uptimeMillis() + 50));
+            return;
+        }
         if (best == null) {
             media = null;
             activeCtl = null;
         } else {
+            requestExtraBinder(best);
             activeCtl = best;
             PlaybackState ps = best.getPlaybackState();
             MediaMetadata md = best.getMetadata();
             MediaInfo m = new MediaInfo();
             m.pkg = best.getPackageName();
             m.state = ps.getState();
+            if (inGrace && !MediaInfo.active(m.state) && prev != null && prev.playing()) m.state = PlaybackState.STATE_BUFFERING;
             m.position = ps.getPosition();
             m.updateTime = ps.getLastPositionUpdateTime();
             m.speed = ps.getPlaybackSpeed();
@@ -1331,15 +1382,16 @@ final class IslandController {
             }
             m.key = m.pkg + "|" + m.title + "|" + m.artist + "|" + m.duration;
             parseMediaExtras(best, ps, md, m);
-            if (prev != null && m.key.equals(prev.key) && prev.art != null) {
-                m.art = prev.art;
-            } else if (md != null) {
-                Bitmap b = md.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);
-                if (b == null) b = md.getBitmap(MediaMetadata.METADATA_KEY_ART);
-                if (b == null) b = md.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON);
-                if (b != null) m.art = shrink(b);
+            // 封面:按应用提供的原图判断是否更换(有的应用先发新歌名、稍后才发新封面)
+            Bitmap src = null;
+            if (md != null) {
+                src = md.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);
+                if (src == null) src = md.getBitmap(MediaMetadata.METADATA_KEY_ART);
+                if (src == null) src = md.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON);
             }
-            m.tint = (prev != null && m.key.equals(prev.key) && prev.tint != 0 && m.art == prev.art) ? prev.tint : dominant(m.art);
+            if (src != null && prev != null && src == prev.artSrc) { m.art = prev.art; m.artSrc = prev.artSrc; }
+            else if (src != null) { m.art = shrink(src); m.artSrc = src; }
+            m.tint = (prev != null && m.art != null && m.art == prev.art && prev.tint != 0) ? prev.tint : dominant(m.art);
             if (prev != null && prev.pkg != null && prev.pkg.equals(m.pkg) && prev.appIcon != null) m.appIcon = prev.appIcon;
             else {
                 try { m.appIcon = app.getPackageManager().getApplicationIcon(m.pkg); } catch (Throwable ignored) { }
@@ -1460,9 +1512,71 @@ final class IslandController {
         }
         m.canRepeat = (m.actions & ACTION_SET_REPEAT_MODE) != 0;
         m.canShuffle = (m.actions & ACTION_SET_SHUFFLE_MODE) != 0;
+        m.notifMode = notifModePi.get(m.pkg);
+        m.notifLike = notifLikePi.get(m.pkg);
+        if (m.likeVia == MediaInfo.LIKE_NONE && m.notifLike != null) {
+            m.likeVia = MediaInfo.LIKE_NOTIF;
+            Boolean lk = likedLocal.get(m.key);
+            m.liked = lk != null && lk;
+        }
+        // 真实状态:MediaSessionCompat / Media3 的扩展接口
+        int real = readRealMode(mc);
+        if (real != MediaInfo.MODE_UNKNOWN) {
+            m.playMode = real;
+            m.modeReal = true;
+            m.canRepeat = true;            // 能读到说明支持标准命令
+            return;
+        }
         int byName = m.modeAct != null ? modeFromName(caName(m.modeAct) + " " + m.modeAct.getAction()) : MediaInfo.MODE_UNKNOWN;
         Integer pm = modeByPkg.get(m.pkg);
         m.playMode = byName != MediaInfo.MODE_UNKNOWN ? byName : (pm != null ? pm : MediaInfo.MODE_UNKNOWN);
+        m.modeReal = byName != MediaInfo.MODE_UNKNOWN;
+    }
+
+    // ── MediaSessionCompat 扩展接口(IMediaSession) ──
+    private static final String COMPAT_DESC = "android.support.v4.media.session.IMediaSession";
+    private static final int TX_GET_REPEAT = 36, TX_GET_SHUFFLE = 47;
+
+    private void requestExtraBinder(MediaController mc) {
+        final MediaSession.Token tk = mc.getSessionToken();
+        if (!extraAsked.add(tk)) return;
+        try {
+            mc.sendCommand("android.support.v4.media.session.command.GET_EXTRA_BINDER", null, new ResultReceiver(h) {
+                @Override protected void onReceiveResult(int code, Bundle data) {
+                    try {
+                        IBinder b = data == null ? null : data.getBinder("android.support.v4.media.session.EXTRA_BINDER");
+                        if (b != null) { extraBinders.put(tk, b); scheduleRefresh(); }
+                    } catch (Throwable ignored) { }
+                }
+            });
+        } catch (Throwable ignored) { }
+    }
+
+    private static int compatInt(IBinder b, int tx) {
+        Parcel d = Parcel.obtain(), r = Parcel.obtain();
+        try {
+            d.writeInterfaceToken(COMPAT_DESC);
+            if (!b.transact(IBinder.FIRST_CALL_TRANSACTION + tx, d, r, 0)) return -1;
+            r.readException();
+            return r.readInt();
+        } catch (Throwable t) {
+            return -1;
+        } finally {
+            d.recycle();
+            r.recycle();
+        }
+    }
+
+    private int readRealMode(MediaController mc) {
+        IBinder b = extraBinders.get(mc.getSessionToken());
+        if (b == null || !b.isBinderAlive()) return MediaInfo.MODE_UNKNOWN;
+        int rep = compatInt(b, TX_GET_REPEAT), shuf = compatInt(b, TX_GET_SHUFFLE);
+        if (rep < 0 && shuf < 0) return MediaInfo.MODE_UNKNOWN;
+        if (shuf == 1 || shuf == 2) return MediaInfo.MODE_SHUFFLE;
+        if (rep == 1) return MediaInfo.MODE_ONE;
+        if (rep == 2 || rep == 3) return MediaInfo.MODE_ALL;
+        if (rep == 0) return MediaInfo.MODE_ORDER;
+        return MediaInfo.MODE_UNKNOWN;
     }
 
     private Panels.MediaPanel mediaPanel() {
@@ -1480,6 +1594,7 @@ final class IslandController {
             try {
                 MediaController.TransportControls tc = activeCtl.getTransportControls();
                 if (m.likeVia == MediaInfo.LIKE_CUSTOM && m.likeAct != null) tc.sendCustomAction(m.likeAct, null);
+                else if (m.likeVia == MediaInfo.LIKE_NOTIF && m.notifLike != null) send(m.notifLike);
                 else if (m.likeVia == MediaInfo.LIKE_RATING) {
                     tc.setRating(m.ratingStyle == Rating.RATING_HEART ? Rating.newHeartRating(nv)
                             : (nv ? Rating.newThumbRating(true) : Rating.newUnratedRating(Rating.RATING_THUMB_UP_DOWN)));
@@ -1502,40 +1617,73 @@ final class IslandController {
         return seq.get(i < 0 ? 0 : (i + 1) % seq.size());
     }
 
+    /**
+     * 循环按钮:列表循环 → 单曲循环 → 随机播放 → 顺序播放。
+     * 以应用的真实状态为起点;发出命令后重新读取,确认应用是否真的切换了。
+     */
     void mediaMode() {
         MediaInfo m = curMedia();
         if (m == null) return;
         haptic();
-        int nm;
         if (m.demo) {
-            nm = nextMode(m.playMode, true, true);
-        } else {
-            if (activeCtl == null) return;
-            MediaController.TransportControls tc = activeCtl.getTransportControls();
-            try {
-                if (m.modeAct != null) {
-                    tc.sendCustomAction(m.modeAct, null);      // 应用自己的"播放模式"按钮
-                    nm = nextMode(m.playMode, true, true);
-                } else if (m.canRepeat || m.canShuffle) {
-                    nm = nextMode(m.playMode, m.canRepeat, m.canShuffle);
-                    if (m.canRepeat) {
-                        Bundle b = new Bundle();
-                        b.putInt(ARG_REPEAT, nm == MediaInfo.MODE_ONE ? 1 : nm == MediaInfo.MODE_ORDER ? 0 : 2);
-                        tc.sendCustomAction(CMD_REPEAT, b);
-                    }
-                    if (m.canShuffle) {
-                        Bundle b = new Bundle();
-                        b.putInt(ARG_SHUFFLE, nm == MediaInfo.MODE_SHUFFLE ? 1 : 0);
-                        tc.sendCustomAction(CMD_SHUFFLE, b);
-                    }
-                } else { toast("该应用不支持切换播放模式"); return; }
-            } catch (Throwable t) { toast("该应用不支持切换播放模式"); return; }
-            if (m.pkg != null) modeByPkg.put(m.pkg, nm);
+            m.playMode = nextMode(m.playMode, true, true);
+            Panels.MediaPanel p = mediaPanel();
+            if (p != null) { p.bind(m); p.flash(Panels.modeName(m.playMode)); }
+            return;
         }
+        if (activeCtl == null) return;
+        // 起点:读不到真实状态时,先刷新一次再算(避免第一次点按设置成应用当前已经是的模式)
+        if (!m.modeReal) {
+            int real = readRealMode(activeCtl);
+            if (real != MediaInfo.MODE_UNKNOWN) { m.playMode = real; m.modeReal = true; m.canRepeat = true; }
+        }
+        MediaController.TransportControls tc = activeCtl.getTransportControls();
+        int nm;
+        try {
+            if (m.canRepeat || m.canShuffle) {
+                // 标准命令(MediaSessionCompat / Media3):绝大多数应用支持,状态可读
+                nm = nextMode(m.playMode, m.canRepeat || m.modeReal, m.canShuffle || m.modeReal);
+                Bundle br = new Bundle();
+                br.putInt(ARG_REPEAT, nm == MediaInfo.MODE_ONE ? 1 : nm == MediaInfo.MODE_ORDER ? 0 : 2);
+                tc.sendCustomAction(CMD_REPEAT, br);
+                Bundle bs = new Bundle();
+                bs.putInt(ARG_SHUFFLE, nm == MediaInfo.MODE_SHUFFLE ? 1 : 0);
+                tc.sendCustomAction(CMD_SHUFFLE, bs);
+            } else if (m.modeAct != null) {
+                tc.sendCustomAction(m.modeAct, null);           // 应用自己的"播放模式"按钮
+                nm = nextMode(m.playMode, true, true);
+            } else if (m.notifMode != null) {
+                send(m.notifMode);                               // 媒体通知上的"播放模式"按钮
+                nm = nextMode(m.playMode, true, true);
+            } else { toast("该应用不支持切换播放模式"); return; }
+        } catch (Throwable t) { toast("该应用不支持切换播放模式"); return; }
+        modeBeforeTap = m.modeReal ? m.playMode : -2;
+        if (m.pkg != null) modeByPkg.put(m.pkg, nm);
         m.playMode = nm;
         Panels.MediaPanel p = mediaPanel();
         if (p != null) { p.bind(m); p.flash(Panels.modeName(nm)); }
+        h.removeCallbacks(modeVerifyR);
+        h.postDelayed(modeVerifyR, 600);
     }
+
+    /** 发出命令 600ms 后:读取应用的真实模式并显示;没变化说明应用不接受这个命令 */
+    private final Runnable modeVerifyR = new Runnable() {
+        @Override public void run() {
+            int before = modeBeforeTap;
+            modeBeforeTap = -2;
+            refreshMedia();
+            MediaInfo m = curMedia();
+            if (m == null || m.demo) return;
+            Panels.MediaPanel p = mediaPanel();
+            if (m.modeReal) {
+                if (m.pkg != null) modeByPkg.put(m.pkg, m.playMode);
+                if (p != null) {
+                    p.bind(m);
+                    p.flash(before != -2 && before == m.playMode ? "应用未响应切换" : Panels.modeName(m.playMode));
+                }
+            }
+        }
+    };
 
     float volumeFraction() {
         try {
@@ -1605,13 +1753,39 @@ final class IslandController {
         } catch (Throwable t) { toast("无法打开蓝牙设置"); }
     }
 
-    void mediaPrev() {
-        if (activeCtl != null && demoMedia == null) activeCtl.getTransportControls().skipToPrevious();
+    void mediaPrev() { mediaSkip(false); }
+
+    void mediaNext() { mediaSkip(true); }
+
+    /**
+     * 切歌:优先用标准命令;应用没声明支持时改发媒体按键(耳机线控同款,兼容性最好)。
+     * 之后 2 秒内忽略过渡状态,并主动再刷新几次,确保歌名/封面/进度更新到新歌。
+     */
+    private void mediaSkip(boolean next) {
+        if (demoMedia != null || activeCtl == null) return;
+        haptic();
+        long acts = media != null ? media.actions : 0;
+        long need = next ? PlaybackState.ACTION_SKIP_TO_NEXT : PlaybackState.ACTION_SKIP_TO_PREVIOUS;
+        try {
+            if ((acts & need) != 0) {
+                if (next) activeCtl.getTransportControls().skipToNext();
+                else activeCtl.getTransportControls().skipToPrevious();
+            } else {
+                int code = next ? KeyEvent.KEYCODE_MEDIA_NEXT : KeyEvent.KEYCODE_MEDIA_PREVIOUS;
+                long t = SystemClock.uptimeMillis();
+                activeCtl.dispatchMediaButtonEvent(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, code, 0));
+                activeCtl.dispatchMediaButtonEvent(new KeyEvent(t, t, KeyEvent.ACTION_UP, code, 0));
+            }
+        } catch (Throwable ignored) { }
+        skipGraceUntil = SystemClock.uptimeMillis() + 2000;
+        h.removeCallbacks(skipRefresh1);
+        h.removeCallbacks(skipRefresh2);
+        h.postDelayed(skipRefresh1, 450);
+        h.postDelayed(skipRefresh2, 2100);
     }
 
-    void mediaNext() {
-        if (activeCtl != null && demoMedia == null) activeCtl.getTransportControls().skipToNext();
-    }
+    private final Runnable skipRefresh1 = new Runnable() { @Override public void run() { refreshMedia(); } };
+    private final Runnable skipRefresh2 = new Runnable() { @Override public void run() { refreshMedia(); } };
 
     void mediaToggle() {
         if (activeCtl == null || demoMedia != null) return;
@@ -1686,7 +1860,9 @@ final class IslandController {
 
     private final Runnable mediaPreviewEndR = new Runnable() {
         @Override public void run() {
-            if (demoMedia != null && mode == MEDIA_C) goBase();
+            if (demoMedia == null) return;
+            if (mode == MEDIA_C || mode == MEDIA_X) goBase();
+            else demoMedia = null;     // 不再残留示例媒体(否则会挡住真实媒体的控制)
         }
     };
 

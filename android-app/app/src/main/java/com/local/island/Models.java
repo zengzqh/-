@@ -11,7 +11,7 @@ import java.util.ArrayList;
 /** 当前媒体会话的精简快照 */
 final class MediaInfo {
     String key, pkg, title, artist;
-    Bitmap art;
+    Bitmap art, artSrc;   // artSrc:应用提供的原图引用,用来判断封面是否换了
     Drawable appIcon;
     long duration, position, updateTime, actions, pausedAt;
     int state;
@@ -20,7 +20,7 @@ final class MediaInfo {
     boolean demo;
 
     // ── 喜欢 ──
-    static final int LIKE_NONE = 0, LIKE_CUSTOM = 1, LIKE_RATING = 2;
+    static final int LIKE_NONE = 0, LIKE_CUSTOM = 1, LIKE_RATING = 2, LIKE_NOTIF = 3;
     int likeVia = LIKE_NONE;          // 通过应用自定义动作 / 系统评分(Rating) 实现
     boolean liked;
     PlaybackState.CustomAction likeAct;
@@ -31,9 +31,26 @@ final class MediaInfo {
     PlaybackState.CustomAction modeAct;   // 应用自己提供的"播放模式"按钮(优先)
     boolean canRepeat, canShuffle;        // 应用支持标准的 设置循环/随机 命令
     int playMode = MODE_UNKNOWN;
+    boolean modeReal;                     // playMode 是从应用读到的真实状态(而非本地推测)
+    android.app.PendingIntent notifMode, notifLike;   // 媒体通知上的"播放模式/喜欢"按钮(兜底)
 
-    boolean playing() {
-        return state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING;
+    boolean playing() { return active(state); }
+
+    /** 播放中 + 切歌/缓冲/连接等过渡状态(切歌时应用会短暂报告这些状态) */
+    static boolean active(int st) {
+        switch (st) {
+            case PlaybackState.STATE_PLAYING:
+            case PlaybackState.STATE_BUFFERING:
+            case PlaybackState.STATE_CONNECTING:
+            case PlaybackState.STATE_SKIPPING_TO_NEXT:
+            case PlaybackState.STATE_SKIPPING_TO_PREVIOUS:
+            case PlaybackState.STATE_SKIPPING_TO_QUEUE_ITEM:
+            case PlaybackState.STATE_FAST_FORWARDING:
+            case PlaybackState.STATE_REWINDING:
+                return true;
+            default:
+                return false;
+        }
     }
 
     long pos() {

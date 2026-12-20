@@ -496,7 +496,7 @@ final class Panels {
             like.color = info.liked ? RED : fg();
             like.invalidate();
 
-            boolean canMode = info.modeAct != null || info.canRepeat || info.canShuffle || info.demo;
+            boolean canMode = info.modeAct != null || info.canRepeat || info.canShuffle || info.notifMode != null || info.demo;
             modeBtn.setVisibility(canMode ? VISIBLE : INVISIBLE);
             int pm = info.playMode;
             modeBtn.setType(modeIcon(pm));

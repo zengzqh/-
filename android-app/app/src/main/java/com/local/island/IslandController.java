@@ -1015,9 +1015,25 @@ final class IslandController {
         if (Prefs.b(Prefs.HAPTIC) && island != null) island.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
     }
 
+    /** 点小岛:把被划掉(或暂停已超时隐藏)的媒体重新展开 */
+    private boolean restoreMedia() {
+        MediaInfo m = curMedia();
+        if (m == null || m.demo || !Prefs.b(Prefs.SHOW_MEDIA) || mediaVisible()) return false;
+        hiddenMediaKey = null;
+        if (m.state == PlaybackState.STATE_PAUSED) m.pausedAt = SystemClock.elapsedRealtime();
+        if (!mediaVisible()) return false;
+        haptic();
+        mode = MEDIA_X;
+        render(true);
+        armCollapse(Prefs.i(Prefs.MENU_TIMEOUT) * 1000L);
+        onMediaChanged();   // 重新计时暂停保留
+        return true;
+    }
+
     void onTap() {
         switch (mode) {
             case IDLE:
+                if (restoreMedia()) break;
                 if (Prefs.b(Prefs.IDLE_MENU)) { haptic(); showMenu(); }
                 break;
             case MEDIA_C:
@@ -1400,6 +1416,12 @@ final class IslandController {
                         ? prev.pausedAt : SystemClock.elapsedRealtime();
             }
             media = m;
+        }
+        // 划掉的媒体:换了内容、暂停后重新播放、或会话结束时恢复显示
+        if (hiddenMediaKey != null) {
+            MediaInfo nm = media;
+            if (nm == null || !hiddenMediaKey.equals(nm.key)
+                    || (nm.playing() && (prev == null || !prev.playing()))) hiddenMediaKey = null;
         }
         onMediaChanged();
     }
@@ -1807,10 +1829,23 @@ final class IslandController {
 
     void mediaSeek(float f) {
         MediaInfo m = curMedia();
-        if (activeCtl != null && demoMedia == null && m != null && m.duration > 0) {
-            activeCtl.getTransportControls().seekTo((long) (m.duration * f));
+        if (m == null || m.duration <= 0) return;
+        long target = Math.max(0, Math.min(m.duration, (long) (m.duration * f)));
+        if (m.demo) {
+            m.position = target;
+            m.updateTime = SystemClock.elapsedRealtime();
+            return;
         }
+        if (activeCtl == null) return;
+        try { activeCtl.getTransportControls().seekTo(target); } catch (Throwable ignored) { }
+        // 先在本地显示新位置,避免进度条跳回;稍后以应用上报的真实位置为准
+        m.position = target;
+        m.updateTime = SystemClock.elapsedRealtime();
+        h.removeCallbacks(seekRefreshR);
+        h.postDelayed(seekRefreshR, 800);
     }
+
+    private final Runnable seekRefreshR = new Runnable() { @Override public void run() { refreshMedia(); } };
 
     void mediaOpen() {
         if (demoMedia != null) return;

@@ -488,7 +488,8 @@ final class Panels {
             else { art.setImageDrawable(info.appIcon); }
             appIcon.setImageDrawable(info.appIcon);
             play.setType(info.playing() ? IconView.PAUSE : IconView.PLAY);
-            bar.seekable = info.duration > 0 && (info.demo || (info.actions & PlaybackState.ACTION_SEEK_TO) != 0);
+            // 所有有时长的媒体都可拖动进度(不少应用没声明"可拖动"但实际支持)
+            bar.seekable = info.duration > 0;
 
             boolean canLike = info.likeVia != MediaInfo.LIKE_NONE || info.demo;
             like.setVisibility(canLike ? VISIBLE : INVISIBLE);

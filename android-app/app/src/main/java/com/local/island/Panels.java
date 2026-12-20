@@ -42,8 +42,7 @@ final class Panels {
             Ui.roundClip(iv, Ui.dp(6));
             LayoutParams l1 = new LayoutParams(s, s, Gravity.START | Gravity.CENTER_VERTICAL);
             l1.leftMargin = mx;
-            if (m.art == null && m.appIcon == null) addView(new IconView(c, IconView.VOL_UP, fg()), l1);   // 来源未知
-            else addView(iv, l1);
+            addView(iv, l1);
             IconView eq = new IconView(c, m.playing() ? IconView.EQ : IconView.EQ_OFF, waveColor(m));
             eq.animated = m.playing() && Prefs.b(Prefs.WAVE);
             LayoutParams l2 = new LayoutParams(Ui.dp(24), s, Gravity.END | Gravity.CENTER_VERTICAL);
@@ -337,8 +336,8 @@ final class Panels {
         private final ImageView art, appIcon;
         private final TextView title, artist, elapsed, remain, outName;
         private final ProgressBarView bar, vol;
-        private final IconView play, like, modeBtn, outIcon, prev, next;
-        private final LinearLayout volRow, prog, ctr;
+        private final IconView play, like, modeBtn, outIcon;
+        private final LinearLayout volRow;
         private MediaInfo m;
 
         private IconView ctrl(Context c, int type, int color, OnClickListener l) {
@@ -388,7 +387,7 @@ final class Panels {
             row.addView(appIcon, new LayoutParams(Ui.dp(24), Ui.dp(24)));
 
             // 进度
-            prog = new LinearLayout(c);
+            LinearLayout prog = new LinearLayout(c);
             prog.setOrientation(HORIZONTAL);
             prog.setGravity(Gravity.CENTER_VERTICAL);
             LayoutParams lp = new LayoutParams(LayoutParams.MATCH_PARENT, Ui.dp(24));
@@ -411,20 +410,20 @@ final class Panels {
             prog.addView(remain);
 
             // 控制:喜欢 | 上一首 | 播放/暂停 | 下一首 | 播放模式
-            ctr = new LinearLayout(c);
+            LinearLayout ctr = new LinearLayout(c);
             ctr.setOrientation(HORIZONTAL);
             ctr.setGravity(Gravity.CENTER_VERTICAL);
             addView(ctr, new LayoutParams(LayoutParams.MATCH_PARENT, Ui.dp(56)));
             like = ctrl(c, IconView.HEART, fg, new OnClickListener() {
                 @Override public void onClick(View v) { ctl.mediaLike(); }
             });
-            prev = ctrl(c, IconView.PREV, fg, new OnClickListener() {
+            IconView prev = ctrl(c, IconView.PREV, fg, new OnClickListener() {
                 @Override public void onClick(View v) { ctl.mediaPrev(); }
             });
             play = ctrl(c, IconView.PLAY, fg, new OnClickListener() {
                 @Override public void onClick(View v) { ctl.mediaToggle(); }
             });
-            next = ctrl(c, IconView.NEXT, fg, new OnClickListener() {
+            IconView next = ctrl(c, IconView.NEXT, fg, new OnClickListener() {
                 @Override public void onClick(View v) { ctl.mediaNext(); }
             });
             modeBtn = ctrl(c, IconView.REPEAT, fg, new OnClickListener() {
@@ -475,6 +474,8 @@ final class Panels {
             LayoutParams lch = new LayoutParams(LayoutParams.WRAP_CONTENT, Ui.dp(26));
             lch.leftMargin = Ui.dp(10);
             volRow.addView(chip, lch);
+            volRow.setVisibility(Prefs.b(Prefs.MEDIA_VOLUME) ? VISIBLE : GONE);
+
             bind(info);
         }
 
@@ -489,23 +490,6 @@ final class Panels {
             play.setType(info.playing() ? IconView.PAUSE : IconView.PLAY);
             bar.seekable = info.duration > 0 && (info.demo || (info.actions & PlaybackState.ACTION_SEEK_TO) != 0);
 
-            // ── 按应用能力适配:只显示该应用支持的控件 ──
-            // 没有媒体会话的来源(视频/浏览器等):不显示任何控制,只显示应用与音量,绝不影响其播放
-            prog.setVisibility(!info.generic && info.duration > 0 ? VISIBLE : GONE);
-            ctr.setVisibility(info.generic ? GONE : VISIBLE);
-            long a = info.actions;
-            boolean canPlay = info.demo || a == 0
-                    || (a & (PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE)) != 0;
-            play.setVisibility(canPlay ? VISIBLE : INVISIBLE);
-            int sp = info.demo ? IslandController.SKIP_TRACK : IslandController.skipMode(info, false);
-            int sn = info.demo ? IslandController.SKIP_TRACK : IslandController.skipMode(info, true);
-            prev.setVisibility(sp < 0 ? INVISIBLE : VISIBLE);
-            next.setVisibility(sn < 0 ? INVISIBLE : VISIBLE);
-            prev.setType(sp == IslandController.SKIP_SEEK15 ? IconView.BACK15 : IconView.PREV);
-            next.setType(sn == IslandController.SKIP_SEEK15 ? IconView.FWD15 : IconView.NEXT);
-            prev.scale = sp == IslandController.SKIP_SEEK15 ? 0.62f : 1f;
-            next.scale = sn == IslandController.SKIP_SEEK15 ? 0.62f : 1f;
-
             boolean canLike = info.likeVia != MediaInfo.LIKE_NONE || info.demo;
             like.setVisibility(canLike ? VISIBLE : INVISIBLE);
             like.setType(info.liked ? IconView.HEART_FILL : IconView.HEART);
@@ -519,7 +503,6 @@ final class Panels {
             modeBtn.color = pm == MediaInfo.MODE_UNKNOWN ? dim() : fg();
             modeBtn.invalidate();
 
-            volRow.setVisibility(Prefs.b(Prefs.MEDIA_VOLUME) || info.generic ? VISIBLE : GONE);
             updateVolume();
             updateOutput();
             tick();

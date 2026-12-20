@@ -49,10 +49,7 @@ final class ProgressBarView extends View {
     private float startX, startF;
     private boolean moved;
 
-    /**
-     * 只有"拖动"才会改变(相对拖动,和 iOS 一样从当前位置开始);
-     * 单纯点一下不做任何事,避免误触导致跳进度 / 音量突变,不影响正在播放的内容。
-     */
+    /** 只有"拖动"才会改变(从当前位置相对拖动);轻点不做任何事,避免误触跳进度/音量突变 */
     @Override public boolean onTouchEvent(MotionEvent e) {
         if (!seekable) return false;
         int slop = android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop();

@@ -33,8 +33,6 @@ final class MediaInfo {
     int playMode = MODE_UNKNOWN;
     boolean modeReal;                     // playMode 是从应用读到的真实状态(而非本地推测)
     int rep = -1, shuf = -1;              // 应用真实的 循环(0无 1单曲 2全部) / 随机(0关 1开);-1 未知
-    /** 没有媒体会话的播放来源(视频/浏览器等):只显示,不发送任何控制 */
-    boolean generic;
     android.app.PendingIntent notifMode, notifLike;   // 媒体通知上的"播放模式/喜欢"按钮(兜底)
 
     boolean playing() { return active(state); }

@@ -15,7 +15,7 @@ final class Prefs {
             MEDIA_KEEP = "mediaKeep", MENU_ITEMS = "menuItems", BLOCKED = "blocked",
             SHOW_RINGER = "showRinger", SHOW_AUDIO = "showAudio", SHOW_PROGRESS = "showProgress",
             MEDIA_W = "mediaW", MEDIA_H = "mediaH", MEDIA_VOLUME = "mediaVolume", SHOW_BT = "showBt",
-            BT_OFF_TIP = "btOffTip", SHOW_ANY_AUDIO = "anyAudio",
+            BT_OFF_TIP = "btOffTip",
             SPLIT = "split", WAVE = "wave", TINT = "tint", SWIPE_CLEAR = "swipeClear";
 
     private static SharedPreferences sp;
@@ -32,7 +32,6 @@ final class Prefs {
         DEF.put(MEDIA_VOLUME, true);  // 媒体控制器显示音量条 + 输出设备
         DEF.put(SHOW_BT, true);       // 蓝牙设备连接弹窗
         DEF.put(BT_OFF_TIP, true);    // 蓝牙设备断开提示
-        DEF.put(SHOW_ANY_AUDIO, true); // 适配所有播放来源(视频/浏览器等没有媒体控件的应用)
         DEF.put(RADIUS, 28);       // dp,展开圆角
         DEF.put(BG, 0xFF000000);
         DEF.put(FG, 0xFFFFFFFF);

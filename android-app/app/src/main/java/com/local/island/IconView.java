@@ -21,7 +21,7 @@ final class IconView extends View {
             MOON = 24, HEADPHONES = 25, CAMERA = 26, RING = 27, FLASH_ON = 28,
             HEART = 29, HEART_FILL = 30, REPEAT = 31, REPEAT_ONE = 32, SHUFFLE = 33, ORDER = 34,
             BLUETOOTH = 35, OUTPUT = 36, WATCH = 37, KEYBOARD = 38, CAR = 39, SPEAKER_DEV = 40,
-            PHONE_DEV = 41, LAPTOP = 42, BACK15 = 43, FWD15 = 44;
+            PHONE_DEV = 41, LAPTOP = 42;
 
     int type, color, level = 100;
     boolean charging;
@@ -365,22 +365,6 @@ final class IconView extends View {
                 rr(5, 5, 19, 15.5f, 1.8f);
                 mv(2.5f, 19); ln(21.5f, 19);
                 break;
-            case BACK15:
-            case FWD15: {
-                boolean fwd = type == FWD15;
-                r.set(X(3.5f), Y(3.5f), X(20.5f), Y(20.5f));
-                path.addArc(r, fwd ? -30 : -150, fwd ? 300 : -300);   // 顶部留口,箭头指向缺口
-                if (fwd) { mv(9.6f, 1.2f); ln(12.2f, 3.5f); ln(9.6f, 5.8f); }
-                else { mv(14.4f, 1.2f); ln(11.8f, 3.5f); ln(14.4f, 5.8f); }
-                c.drawPath(path, p);
-                p.setStyle(Paint.Style.FILL);
-                p.setTextAlign(Paint.Align.CENTER);
-                p.setTextSize(7.6f * s);
-                p.setFakeBoldText(true);
-                c.drawText("15", X(12), Y(15.2f), p);
-                p.setFakeBoldText(false);
-                return;
-            }
             case RING: {
                 float st = Math.max(2f * s, Ui.dp(2.2f));
                 p.setStrokeWidth(st);
